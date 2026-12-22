@@ -27,6 +27,7 @@ import { randomBytes, randomInt, scryptSync, timingSafeEqual } from "node:crypto
 import { QueueEngine, spreadFor } from "./queue.mjs";
 import { casualPoolForQueue, ratingPoolForQueue } from "./rating-pool.mjs";
 import { WEEKLY_ROTATION, weeklyQueue } from "./weekly.mjs";
+import { sameVersionText, versionOf } from "./version.mjs";
 import { TokenBucket, WindowLimiter } from "./limits.mjs";
 import { asLogger } from "./log.mjs";
 import { Moderation } from "./moderation.mjs";
@@ -382,6 +383,7 @@ export class Matchmaker {
   handle(conn, m) {
     switch (m.t) {
       case "hello":
+        conn.version ??= versionOf(m.version);  // the first one counts: a version cannot change under a queue or a lobby
         return this.send(conn, { t: "welcome", server: "swgb-matchmaking", protocol: 1 });
       case "register":
       case "login":
@@ -390,15 +392,17 @@ export class Matchmaker {
         const auth = this.authenticate(conn, m);
         this.moderation.checkLogin(auth.player.id, conn.ip);
         this.store.mod.noteAddress(auth.player.id, conn.ip, this.now());
+        conn.version ??= "";  // logged in without a hello: none said
         const previous = this.online.get(auth.player.id);
         if (previous && previous !== conn) {
+          if (previous.version !== conn.version) this.dropForVersion(auth.player);
           this.online.delete(auth.player.id);  // the newer connection takes over (the game after the menu)
           previous.player = null;
         }
         conn.player = auth.player;
         this.online.set(auth.player.id, conn);
         clearTimeout(conn.authTimer);
-        this.log.event("info", m.t, { player: auth.player.name, ip: conn.ip, tls: conn.secure });
+        this.log.event("info", m.t, { player: auth.player.name, ip: conn.ip, tls: conn.secure, version: conn.version || undefined });
         this.send(conn, { t: "auth", token: auth.token, player: auth.player, role: this.store.mod.role(auth.player.id) });
         return this.afterAuth(conn);
       }
@@ -515,6 +519,16 @@ export class Matchmaker {
     }
   }
 
+  // The player goes on with a program of another version (a second computer, an update while the old one still ran):
+  // what the old one waited in was for its version.
+  dropForVersion(player) {
+    const reason = `${player.name} logged in with another program version`;
+    const match = this.activeMatch(player.id);
+    if (match?.state === "accept") this.cancelMatch(match, reason);
+    this.leaveQueue(player.id, reason);
+    if (this.roomOf(player.id)?.status === "open") this.leaveRoom(player.id);
+  }
+
   // Register / login / resume under the limits: attempts per address (log-in and resume per minute,
   // registrations per hour) and failed log-ins per account name (then that name is refused for the lock-out time,
   // whoever asks). Logged without the password or the token.
@@ -563,6 +577,8 @@ export class Matchmaker {
       if (this.roomOf(id)) throw new Error(id === player.id ? "leave your lobby first" : `${name} is in a lobby`);
       if (this.activeMatch(id)) throw new Error(id === player.id ? "you are in a match" : `${name} is in a match`);
     }
+    const other = memberIds.find((id) => this.online.get(id).version !== conn.version);  // a party plays as one
+    if (other !== undefined) throw new Error(sameVersionText(this.store.player(other).name, this.online.get(other).version, conn.version));
     this.leaveQueue(player.id, null);
     let queueId = String(m.queue ?? "1v1");
     let ranked = m.ranked !== false;
@@ -584,7 +600,7 @@ export class Matchmaker {
     const ticket = this.queue.join({
       id: `ticket-${randomBytes(4).toString("hex")}`, playerId: player.id, name: player.name, queueId, lane, ranked, week,
       rating: Math.round(members.reduce((sum, p) => sum + p.rating, 0) / members.length), joinedAt: this.now(), prefs,
-      teamSizes, findAnyone: m.findAnyone === true, members: party ? members : undefined, civ
+      teamSizes, findAnyone: m.findAnyone === true, members: party ? members : undefined, civ, version: conn.version
     });
     const spread = spreadFor(ticket, this.now());
     this.log(`[matchmaking] ${party ? `party of ${members.length} (${members.map((p) => p.name).join(", ")})` : player.name} queues `
@@ -1055,7 +1071,7 @@ export class Matchmaker {
       password = { salt, hash: hashRoomPassword(m.password, salt) };
     }
     const room = {
-      password, kicked: new Set(), closed: new Set(), ai: new Map(),
+      version: conn.version, password, kicked: new Set(), closed: new Set(), ai: new Map(),
       id: `room-${randomBytes(4).toString("hex")}`, name, hostId: player.id, minElo, maxElo, maxPlayers, pool,
       ranked: m.ranked === true, map, status: "open", messages: [], settings: roomSettings(m.settings ?? {}),
       players: [{ playerId: player.id, name: player.name, slot: 1, team: 1, rating, ready: true, civ: civOf(m.civ) }]
@@ -1074,6 +1090,7 @@ export class Matchmaker {
     if (this.queue.ticketOf(player.id)) throw new Error("leave the queue first");
     if (room.players.some((p) => p.playerId === player.id)) return this.broadcastRoom(room);
     if (room.kicked.has(player.id)) throw new Error("the host removed you from that lobby");
+    if (room.version !== conn.version) throw new Error(sameVersionText("the host", room.version, conn.version));
     if (room.password) {
       if (!this.roomPasswordLimit.take(conn.ip)) throw new Error("too many lobby password attempts; try again in a minute");
       const given = typeof m.password === "string" && m.password.length <= ROOM_PASSWORD_MAX ? m.password : "";

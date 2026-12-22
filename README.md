@@ -120,7 +120,8 @@ plus a moving `main` tag. Deploy an exact tag, never `main` or `latest`. `script
    its profile (a rating per pool: solo, team, FFA; peak, wins, losses, streak, division, rank; recent matches).
 2. `queue_join` with the queue (`1v1`, `team` with team sizes, `ffa`) and the map pool (enabled groups, the maps
    toggled on, favourites). The service matches tickets whose ratings are within each other's range (1v1: 50, widening
-   to 250 over 90 s; team 100 to 500; FFA twice the team range), who share a map; closest rating first.
+   to 250 over 90 s; team 100 to 500; FFA twice the team range), who share a map and have the same version of the game
+   program (see "Program versions"); closest rating first.
 3. `match_found` to every player; each answers `accept` or `decline` within 30 s. When all accept: `match_start` with
    the map, the seed, the players and slots (the first to queue hosts, slot 1).
 4. Brokering: the host listens and sends `host_addr`; each guest gets `connect` and tries a **direct** TCP connection;
@@ -133,7 +134,26 @@ plus a moving `main` tag. Deploy an exact tag, never `main` or `latest`. `script
    reports make it contested (no rating change). The service answers `result_recorded` with every rating change.
 
 Open games: `rooms`, `room_create` (name, minElo, maxElo, maxPlayers, map, pool, ranked), `room_join` (refused outside
-the room's rating window), `room_chat`, `room_ready`, `room_leave`, `room_start` (the host, when everyone is ready).
+the room's rating window, and with another program version than the host's), `room_chat`, `room_ready`, `room_leave`, `room_start` (the host, when everyone is ready).
+
+## Program versions
+
+Two versions of the game program can compute different games from the same commands, and the programs refuse to play each
+other. The client says its version in the connection's first message, `hello {client, version}` (for example
+`0.2.1+3668357b`), and the service compares the whole string (`src/version.mjs`):
+
+- **Queues** (ranked, unranked, weekly; 1v1, team, FFA) pair equal versions only. A party whose members have different
+  versions cannot queue; the leader gets an error with the member's name and both versions.
+- **Lobbies** take only players with the version the lobby was made with: `room_join` is refused with "different
+  versions: the host has A, you have B", before a password is asked for.
+- **A client that says no version** (from before clients said it, or with the game's own check switched off) counts as
+  having the version "none", compared like any other: such clients play each other and nobody else. They are named "an
+  older one" in the errors. They were not refused outright, so that a deployed service does not lock out everyone
+  who has not updated yet.
+- The first `hello` counts, and only before the log-in; without one the version is "none". A player who logs in again
+  with another version while the old connection waits in a queue or a lobby is taken out of it.
+- A tournament's bracket sets its pairs, so its matches are offered whatever the versions. The two programs then refuse
+  each other, the match is contested, and staff settle it as any disputed one.
 
 ## More features
 
@@ -319,7 +339,7 @@ and streak starting again. Hidden casual ratings are not touched.
 
 ## Protocol
 
-Newline-delimited JSON on the TCP port; every message has `t`. Requests: `hello`, `register`, `login`, `resume`,
+Newline-delimited JSON on the TCP port; every message has `t`. Requests: `hello` (`client`, `version`), `register`, `login`, `resume`,
 `profile` (`name` optional), `leaderboard` (`pool`), `maps`, `weekly`, `queue_join`, `queue_leave`, `accept`,
 `decline`, `rooms`, `room_create`, `room_join`, `room_leave`, `room_chat`, `room_ready`, `room_start`, `room_set`,
 `room_settings`, `friends`, `friend_add`, `friend_accept`, `friend_remove`, `dm`, `dm_history`, `presence`,

@@ -8,7 +8,8 @@
 //    into the two teams whose rating totals differ least (the host's team is enumerated);
 //  - FFA groups ffaPlayers tickets whose ratings are pairwise in range (spread doubled, as the weekly FFA queue);
 //  - the host is the participant who joined first.
-// Tickets carry a lane ("ranked" by default, "unranked", "weekly:<week>"); lanes never mix. A ticket can
+// Tickets carry a lane ("ranked" by default, "unranked", "weekly:<week>"); lanes never mix, and neither do versions of
+// the game program (version.mjs; "" = the client said none). A ticket can
 // be a party (members: [{ playerId, name, rating }], its rating the members' average): it is matched as one unit, its
 // members always on one team (team queue only; empire-league's party tickets), and the team split balances whole units.
 
@@ -67,6 +68,7 @@ export function balancedTeams(participants, host, teamSize) {
 }
 
 const laneOf = (t) => t.lane ?? "ranked";
+const canMeet = (a, b) => a.queueId === b.queueId && laneOf(a) === laneOf(b) && (a.version ?? "") === (b.version ?? "");
 const sizeOf = (t) => t.members?.length ?? 1;
 const totalOf = (t) => (t.members ? t.members.reduce((sum, m) => sum + m.rating, 0) : t.rating);
 
@@ -103,7 +105,7 @@ export class QueueEngine {
     this.tickets = new Map();  // playerId -> ticket
   }
 
-  // ticket: { id, playerId, name, queueId, rating, joinedAt, prefs (catalog.normalize), teamSizes?, findAnyone?, lane?,
+  // ticket: { id, playerId, name, queueId, rating, joinedAt, prefs (catalog.normalize), teamSizes?, findAnyone?, lane?, version?,
   //          members? (a party: the leader is playerId) }
   join(ticket) {
     if (!["1v1", "team", "ffa"].includes(ticket.queueId)) throw new Error(`unknown queue ${ticket.queueId}`);
@@ -150,7 +152,7 @@ export class QueueEngine {
 
   tryTeams(ticket, now) {
     const candidates = this.waiting(now).filter((c) =>
-      c.playerId !== ticket.playerId && !c.matchId && c.queueId === ticket.queueId && laneOf(c) === laneOf(ticket) && ratingsInRange(ticket, c, now)
+      c.playerId !== ticket.playerId && !c.matchId && canMeet(c, ticket) && ratingsInRange(ticket, c, now)
         && this.catalog.shared([ticket.prefs, c.prefs]).length > 0)
       .sort((l, r) => Math.abs(l.rating - ticket.rating) - Math.abs(r.rating - ticket.rating) || l.joinedAt - r.joinedAt
         || l.id.localeCompare(r.id));
@@ -181,7 +183,7 @@ export class QueueEngine {
   }
 
   tryFfa(ticket, now) {
-    const candidates = this.waiting(now).filter((c) => c.playerId !== ticket.playerId && !c.matchId && c.queueId === "ffa" && laneOf(c) === laneOf(ticket))
+    const candidates = this.waiting(now).filter((c) => c.playerId !== ticket.playerId && !c.matchId && canMeet(c, ticket))
       .sort((l, r) => Math.abs(l.rating - ticket.rating) - Math.abs(r.rating - ticket.rating) || l.joinedAt - r.joinedAt);
     const group = [ticket];
     for (const c of candidates) {
