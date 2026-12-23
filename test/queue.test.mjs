@@ -117,3 +117,15 @@ test("FFA: groups ffaPlayers players with pairwise ratings in range", () => {
   assert.equal(m.participants.length, 3);
   assert.equal(m.teams.length, 3);
 });
+
+// The random map script behind each name, as the original game's set-up screen pairs them (engine: re_map_names.h).
+test("each map starts the script of its name", () => {
+  const scripts = {
+    Desert: 54201, WaterMass: 54202, Sea: 54203, Forest: 54204, Shoreline: 54205, LandMass: 54206, "Nova Lake": 54207,
+    Fortress: 54208, Precipice: 54210, Islands: 54211, Rivers: 54217, "Team Islands": 54218, Tundra: 54219, Flats: 54220,
+    Swamp: 54221, Savannah: 54222, Arena: 54223, Motherlode: 54225
+  };
+  const maps = loadMapCatalog().maps;
+  assert.deepEqual(Object.fromEntries(maps.map((m) => [m.name, m.randomMap])), scripts);
+  assert.equal(new Set(maps.map((m) => m.randomMap)).size, maps.length);
+});
