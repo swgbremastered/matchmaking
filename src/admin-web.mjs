@@ -1,6 +1,7 @@
 // The admin dashboard: an HTTP listener of its own (config `admin`, off by default, 127.0.0.1 when on), in the spirit
 // of Empire League's admin-dashboard.mjs (MIT, see LICENSE.empire-league) but server-rendered with plain forms and no
-// scripts. Log-in with an admin account's own name and password (the scrypt check accounts use); the session is a
+// scripts. Log-in with an admin account's own name and password and its second step (a code from the authenticator
+// app or a recovery code; an admin account without two-step sign-in is not let in); the session is a
 // random token in an HttpOnly, SameSite=Strict cookie (Secure when the request came over TLS), every form carries the
 // session's CSRF token, and every request checks again that the account is still an admin.
 //
@@ -124,6 +125,7 @@ export class AdminServer {
 <form method="post" action="/admin/login"><input type="hidden" name="csrf" value="${csrf}">
 <label>Account name<br><input name="name" autocomplete="username" required></label>
 <label>Password<br><input name="password" type="password" autocomplete="current-password" required></label>
+<label>Code from your authenticator app, or a recovery code<br><input name="code" autocomplete="one-time-code" maxlength="40"></label>
 <button>Log in</button></form></div>`), { "set-cookie": this.cookie(req, LOGIN_COOKIE, csrf, 600) });
   }
 
@@ -146,7 +148,22 @@ export class AdminServer {
       this.log?.event("warn", "admin_login_refused", { name, ip, reason: "not_admin" });
       return this.loginPage(req, res, "Wrong name or password, or not an admin.", 401);
     }
-    this.mm.accounts.signedIn(name);
+    // An admin signs in with two steps, always: an account without a second step is sent to the account pages to add
+    // one, and one with it gives a code here. Said only after the right password of an admin.
+    const accounts = this.mm.accounts;
+    if (!accounts.protection(playerId).any) {
+      this.log?.event("warn", "admin_login_refused", { name, ip, reason: "no_two_step" });
+      return this.loginPage(req, res, "This admin account has no two-step sign-in yet. Add an authenticator app or a passkey on the account pages (or ask the server's operator: node src/admin.mjs authenticator NAME), then sign in here.", 403);
+    }
+    try {
+      accounts.secondStep(playerId, form.code);
+    } catch (error) {
+      if (!(error instanceof AuthError)) throw error;
+      this.log?.event("warn", "admin_login_refused", { name, ip, reason: error.reason });
+      if (error.reason === "step_locked") return this.loginPage(req, res, "Too many wrong codes; try again later.", 429);
+      return this.loginPage(req, res, String(form.code ?? "").trim() ? "Wrong code." : "Give the code from your authenticator app, or a recovery code.", 401);
+    }
+    accounts.signedIn(name);
     const token = randomBytes(32).toString("base64url");
     const maxAge = Math.round(this.config.sessionHours * 3600);
     this.sessions.set(token, { playerId, csrf: randomBytes(18).toString("base64url"), expires: this.now() + maxAge * 1000 });

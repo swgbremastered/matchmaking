@@ -40,7 +40,8 @@ To build your own instead: `bash scripts/publish-image.sh` (runs the tests, buil
 its health), then `REGISTRY=registry.example.com/you bash scripts/publish-image.sh --push`. It always uses an exact tag,
 never `latest`.
 
-The image is based on `node:22-alpine` and runs as the non-root user `node` (uid 1000). Its built-in config is
+The image is based on `node:22-alpine`, installs the one npm dependency from `package-lock.json` (`npm ci`, no
+install scripts) and runs as the non-root user `node` (uid 1000). Its built-in config is
 `config.example.json` (TLS on, certificate at `/certs/fullchain.pem` and `/certs/privkey.pem`, database in `/data`).
 
 ## 2. The certificate
@@ -210,6 +211,36 @@ TLS, on a name of their own (not a path of another site):
   header through unchanged (the pages refuse any other name once `account.origin` is set).
 - `trustProxy: true` lets the per-address limits see the player's address and marks the cookie `Secure`.
 - Never publish 4321 on a public address without TLS: passwords would cross in the clear.
+
+**The key file.** Authenticator apps need a key that the server keeps outside the database (the setup keys in the
+database are sealed with it, so a copy of the database or of a backup alone cannot make codes):
+
+```
+install -d -m 700 -o 1000 -g 1000 /opt/swgb/keys
+openssl rand -base64 32 > /opt/swgb/keys/account.key && chown 1000:1000 /opt/swgb/keys/account.key && chmod 600 /opt/swgb/keys/account.key
+```
+
+```yaml
+    volumes:
+      - /opt/swgb/keys:/keys:ro
+```
+
+and `"keyFile": "/keys/account.key"` in the config's `account`. Keep one copy of the file somewhere safe that is
+**not** where the database backups go. If it is lost, every authenticator app has to be set up again (players get in
+with a passkey or a recovery code meanwhile); if it leaks together with the database, change it and have players set
+their apps up again. Do not put it in `/data`.
+
+**Passkeys and the name.** Passkeys are made for the host name in `account.origin` and work on no other. Decide the
+name before players add passkeys; changing it later makes all of them useless.
+
+**Admins.** An admin signs in to the dashboard with two steps. For the first admin, before the pages are reachable:
+
+```
+docker exec swgb-matchmaking node src/admin.mjs authenticator YOURNAME
+```
+
+prints a setup key for an authenticator app and ten recovery codes (it needs the key file). Type the key into the app;
+the dashboard's log-in form then takes the app's code.
 
 The database then also holds the pages' session hashes with the address and browser of each sign-in, and recovery-code
 hashes: keep backups as private as before.

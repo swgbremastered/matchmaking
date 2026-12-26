@@ -5,9 +5,14 @@
   "description": "Matchmaking, lobby and ladder server for the SWGB remaster's game client; a fork of Empire League's server (MIT, see LICENSE.empire-league)",
   "license": "MIT",
   "type": "module",
-  "engines": { "node": ">=22.13" },
+  "engines": {
+    "node": ">=22.13"
+  },
   "scripts": {
     "start": "node src/server.mjs",
-    "test": "node --test --test-force-exit test/elo.test.mjs test/queue.test.mjs test/server.test.mjs test/golden.test.mjs test/host.test.mjs test/moderation.test.mjs test/lobby.test.mjs test/admin-web.test.mjs test/public-web.test.mjs test/discord.test.mjs test/tournaments.test.mjs test/seasons.test.mjs test/version.test.mjs test/account-web.test.mjs"
+    "test": "node --test --test-force-exit test/elo.test.mjs test/queue.test.mjs test/server.test.mjs test/golden.test.mjs test/host.test.mjs test/moderation.test.mjs test/lobby.test.mjs test/admin-web.test.mjs test/public-web.test.mjs test/discord.test.mjs test/tournaments.test.mjs test/seasons.test.mjs test/version.test.mjs test/account-web.test.mjs test/totp.test.mjs test/two-step.test.mjs test/passkeys.test.mjs"
+  },
+  "dependencies": {
+    "@simplewebauthn/server": "14.2.1"
   }
 }

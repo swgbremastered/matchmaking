@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { AdminServer } from "../src/admin-web.mjs";
 import { DEFAULTS, merge, validate } from "../src/config.mjs";
 import { Client, login, user } from "./helpers.mjs";
-import { PW, accountSetup, csrfIn, stable } from "./account-helpers.mjs";
+import { PW, accountSetup, authenticator, csrfIn, stable } from "./account-helpers.mjs";
 
 const codesIn = (html) => html.match(/[A-Z2-9]{4}(-[A-Z2-9]{4}){3}/g) ?? [];
 
@@ -80,22 +80,18 @@ test("account pages: a browser's cookie is no game session and a game's token is
 
 test("account pages: a password change needs the old one and ends every other sign-in, the game's and the dashboard's too", async () => {
   const t = await accountSetup();
-  const admin = await new AdminServer({ mm: t.mm, config: { enabled: true, port: 0 } }).start();
+  const admin = await new AdminServer({ mm: t.mm, config: { enabled: true, port: 0 }, now: t.clock.now }).start();
   const game = await user(t.mm.port, "mmtest_ac");
   t.store.mod.setRole(game.auth.player.id, "admin", "test");
-  // the admin dashboard, signed in as the same account
-  const dash = t.browser();
-  const adminBase = `http://127.0.0.1:${admin.port}`;
-  const form = await fetch(`${adminBase}/admin/login`);
-  const pre = form.headers.getSetCookie()[0].split(";")[0];
-  const signed = await fetch(`${adminBase}/admin/login`, { method: "POST", redirect: "manual", headers: { cookie: pre, "content-type": "application/x-www-form-urlencoded" },
-    body: new URLSearchParams({ csrf: csrfIn(await form.text()), name: "mmtest_ac", password: PW }).toString() });
-  const adminCookie = signed.headers.getSetCookie().find((c) => c.startsWith("mm_admin=")).split(";")[0];
-  assert.equal((await fetch(`${adminBase}/admin`, { redirect: "manual", headers: { cookie: adminCookie } })).status, 200);
   const b = t.browser();
   const second = t.browser();
   await b.signIn("mmtest_ac");
   await second.signIn("mmtest_ac");
+  // the admin dashboard's session lives in memory: one is put there as a sign-in would
+  admin.sessions.set("test-admin-session", { playerId: game.auth.player.id, csrf: "x", expires: t.clock.now() + 3_600_000 });
+  const adminBase = `http://127.0.0.1:${admin.port}`;
+  const adminCookie = "mm_admin=test-admin-session";
+  assert.equal((await fetch(`${adminBase}/admin`, { redirect: "manual", headers: { cookie: adminCookie } })).status, 200);
   const before = b.jar.get("mm_account");
   const change = (f) => b.post("/password", { current: PW, password: "new-test-only-pw", again: "new-test-only-pw", ...f });
   const bad = await change({ current: "wrong-pw-here" });

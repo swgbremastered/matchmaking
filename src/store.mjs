@@ -113,10 +113,19 @@ export class Store {
 
   // A new password for an account that exists (the account pages: a change, or a lost password).
   setPassword(playerId, password) {
+    this.setPasswordRecord(playerId, this.passwordRecord(password));
+  }
+
+  // The salt and hash of a new password, to be put in place later (a lost password on an account with two-step
+  // sign-in: the second step comes first, and the password itself is not kept waiting).
+  passwordRecord(password) {
     this.checkPassword(password);
     const salt = randomBytes(16).toString("hex");
-    if (this.db.prepare("UPDATE players SET pw_salt = ?, pw_hash = ? WHERE id = ?").run(salt, hashPassword(password, salt), playerId).changes !== 1)
-      throw new Error("no such account");
+    return { salt, hash: hashPassword(password, salt) };
+  }
+
+  setPasswordRecord(playerId, { salt, hash }) {
+    if (this.db.prepare("UPDATE players SET pw_salt = ?, pw_hash = ? WHERE id = ?").run(salt, hash, playerId).changes !== 1) throw new Error("no such account");
   }
 
   openSession(playerId) {

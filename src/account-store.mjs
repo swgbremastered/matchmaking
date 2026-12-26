@@ -45,7 +45,94 @@ export class AccountStore {
       CREATE TABLE IF NOT EXISTS recovery_codes (
         player_id INTEGER NOT NULL, code_hash TEXT NOT NULL, created_at INTEGER NOT NULL, used_at INTEGER,
         PRIMARY KEY (player_id, code_hash));
+      CREATE TABLE IF NOT EXISTS totp (
+        player_id INTEGER PRIMARY KEY, secret BLOB NOT NULL, created_at INTEGER NOT NULL, confirmed_at INTEGER,
+        last_step INTEGER NOT NULL DEFAULT -1);
+      CREATE TABLE IF NOT EXISTS passkeys (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, player_id INTEGER NOT NULL, credential_id TEXT NOT NULL UNIQUE,
+        public_key BLOB NOT NULL, counter INTEGER NOT NULL, transports TEXT, name TEXT NOT NULL, created_at INTEGER NOT NULL,
+        used_at INTEGER, device_type TEXT, backed_up INTEGER NOT NULL DEFAULT 0);
+      CREATE INDEX IF NOT EXISTS passkeys_player ON passkeys (player_id);
+      CREATE TABLE IF NOT EXISTS passkey_users (player_id INTEGER PRIMARY KEY, handle TEXT NOT NULL UNIQUE);
     `);
+  }
+
+  // ---- authenticator codes: the setup key (sealed, see totp.mjs) and the last time step a code was taken for ----
+  totp(playerId) {
+    const r = this.db.prepare("SELECT secret, created_at AS createdAt, confirmed_at AS confirmedAt, last_step AS lastStep FROM totp WHERE player_id = ?").get(playerId);
+    return r ? { ...r, secret: Buffer.from(r.secret) } : null;
+  }
+
+  // A setup key that is not in use yet (it replaces an earlier unconfirmed one, never a confirmed one).
+  putPendingTotp(playerId, sealed, now) {
+    this.db.prepare("DELETE FROM totp WHERE player_id = ? AND confirmed_at IS NULL").run(playerId);
+    this.db.prepare("INSERT INTO totp (player_id, secret, created_at) VALUES (?, ?, ?)").run(playerId, sealed, now);
+  }
+
+  // A setup key in use at once (the operator's command line: there is nobody to type a first code).
+  putTotp(playerId, sealed, now) {
+    this.db.prepare("INSERT OR REPLACE INTO totp (player_id, secret, created_at, confirmed_at, last_step) VALUES (?, ?, ?, ?, -1)").run(playerId, sealed, now, now);
+  }
+
+  confirmTotp(playerId, step, now) {
+    return this.db.prepare("UPDATE totp SET confirmed_at = ?, last_step = ? WHERE player_id = ? AND confirmed_at IS NULL").run(now, step, playerId).changes === 1;
+  }
+
+  // true when `step` is later than every step taken before: two requests with the same code cannot both pass.
+  takeTotpStep(playerId, step) {
+    return this.db.prepare("UPDATE totp SET last_step = ? WHERE player_id = ? AND confirmed_at IS NOT NULL AND last_step < ?").run(step, playerId, step).changes === 1;
+  }
+
+  removeTotp(playerId) {
+    return this.db.prepare("DELETE FROM totp WHERE player_id = ?").run(playerId).changes > 0;
+  }
+
+  // ---- passkeys -------------------------------------------------------------------------------------------------
+  // The random handle a passkey carries for its account (never the name or the account's number).
+  passkeyHandle(playerId) {
+    const row = this.db.prepare("SELECT handle FROM passkey_users WHERE player_id = ?").get(playerId);
+    if (row) return row.handle;
+    const handle = randomBytes(32).toString("base64url");
+    this.db.prepare("INSERT INTO passkey_users (player_id, handle) VALUES (?, ?)").run(playerId, handle);
+    return handle;
+  }
+
+  passkeys(playerId) {
+    return this.db.prepare(`SELECT id, credential_id AS credentialId, transports, name, created_at AS createdAt, used_at AS usedAt,
+                            device_type AS deviceType, backed_up AS backedUp FROM passkeys WHERE player_id = ? ORDER BY id`).all(playerId)
+      .map((r) => ({ ...r, transports: r.transports ? r.transports.split(",") : [], backedUp: Boolean(r.backedUp) }));
+  }
+
+  passkeyCount(playerId) {
+    return this.db.prepare("SELECT COUNT(*) AS n FROM passkeys WHERE player_id = ?").get(playerId).n;
+  }
+
+  passkeyByCredential(credentialId) {
+    const r = this.db.prepare(`SELECT p.id, p.player_id AS playerId, p.credential_id AS credentialId, p.public_key AS publicKey, p.counter, p.transports,
+                               u.handle FROM passkeys p LEFT JOIN passkey_users u ON u.player_id = p.player_id WHERE p.credential_id = ?`).get(String(credentialId ?? ""));
+    return r ? { ...r, publicKey: new Uint8Array(r.publicKey), transports: r.transports ? r.transports.split(",") : [] } : null;
+  }
+
+  addPasskey(playerId, { credentialId, publicKey, counter, transports = [], name, deviceType = null, backedUp = false, now }) {
+    this.db.prepare(`INSERT INTO passkeys (player_id, credential_id, public_key, counter, transports, name, created_at, device_type, backed_up)
+                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(playerId, credentialId, Buffer.from(publicKey), counter, transports.join(","), name, now, deviceType, backedUp ? 1 : 0);
+  }
+
+  usedPasskey(id, { counter, backedUp, now }) {
+    this.db.prepare("UPDATE passkeys SET counter = ?, backed_up = ?, used_at = ? WHERE id = ?").run(counter, backedUp ? 1 : 0, now, id);
+  }
+
+  renamePasskey(playerId, id, name) {
+    return this.db.prepare("UPDATE passkeys SET name = ? WHERE player_id = ? AND id = ?").run(name, playerId, id).changes === 1;
+  }
+
+  removePasskey(playerId, id) {
+    return this.db.prepare("DELETE FROM passkeys WHERE player_id = ? AND id = ?").run(playerId, id).changes === 1;
+  }
+
+  removePasskeys(playerId) {
+    this.db.prepare("DELETE FROM passkey_users WHERE player_id = ?").run(playerId);
+    return Number(this.db.prepare("DELETE FROM passkeys WHERE player_id = ?").run(playerId).changes);
   }
 
   // ---- the account pages' browser sessions ------------------------------------------------------------------------

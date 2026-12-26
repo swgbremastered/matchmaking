@@ -37,7 +37,7 @@ REF="$REGISTRY/$IMAGE:$TAG"
 command -v docker > /dev/null || { echo "docker is not installed here" >&2; exit 1; }
 
 # an image is only built from a tree whose tests pass
-(cd "$HERE" && node --test --test-force-exit test/*.test.mjs > /dev/null) || { echo "server tests failed; no image" >&2; exit 1; }
+(cd "$HERE" && npm ci --ignore-scripts --no-audit --no-fund > /dev/null && node --test --test-force-exit test/*.test.mjs > /dev/null) || { echo "server tests failed; no image" >&2; exit 1; }
 
 echo "building $REF ($PLATFORM, from $NODE_IMAGE)"
 docker build --pull --platform "$PLATFORM" --build-arg "NODE_IMAGE=$NODE_IMAGE" -t "$REF" "$HERE"

@@ -1,6 +1,7 @@
 # only what the Dockerfile copies goes into the build context
 *
 !package.json
+!package-lock.json
 !README.md
 !LICENSE
 !LICENSE.empire-league

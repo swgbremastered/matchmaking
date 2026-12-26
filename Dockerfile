@@ -1,5 +1,5 @@
-# The matchmaking server as a container image. No npm install: the service has no dependencies (Node's own tls,
-# sqlite, http).
+# The matchmaking server as a container image. Node's own tls, sqlite and http, and one outside library: the passkey
+# checks (@simplewebauthn/server), installed exactly as package-lock.json says.
 ARG NODE_IMAGE=node:22-alpine
 FROM ${NODE_IMAGE}
 
@@ -13,14 +13,17 @@ ENV NODE_ENV=production \
     NODE_OPTIONS=--disable-warning=ExperimentalWarning
 
 WORKDIR /app
-COPY package.json README.md LICENSE LICENSE.empire-league ./
+COPY package.json package-lock.json README.md LICENSE LICENSE.empire-league ./
+# the lock file's exact versions, checked against its hashes; no package's install script is run
+RUN npm ci --omit=dev --ignore-scripts --no-audit --no-fund && npm cache clean --force
 COPY src ./src
 COPY data/maps.json ./data/maps.json
 # the default config (TLS on, certificate in /certs, database in /data); mount another over it to change it
 COPY config.example.json ./config.json
 
-# /data: the database (a named volume); /certs: the certificate and key (mounted read-only)
-RUN mkdir -p /data /certs && chown node:node /data
+# /data: the database (a named volume); /certs: the certificate and key (mounted read-only); /keys: the account key
+# file (mounted read-only, see HOSTING.md)
+RUN mkdir -p /data /certs /keys && chown node:node /data
 USER node
 VOLUME ["/data"]
 

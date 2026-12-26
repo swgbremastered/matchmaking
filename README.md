@@ -27,6 +27,9 @@ It is a fork of the server side of [Empire League](https://github.com/ForgeableS
   and lobbies, recent results, the reports queue with ban / mute / dismiss, bans and mutes, the audit log, a broadcast.
 - **Account pages**: an HTTP listener of its own (off by default) where a player signs in, changes the password, sees
   and ends the account's sign-ins, and makes recovery codes for a lost password.
+- **Two-step sign-in and passkeys**: an authenticator app's codes, or passkeys (Windows Hello, a phone, a security
+  key), set up on the account pages. The server refuses a password alone for such an account at every door: the pages,
+  the game's log-in and the admin dashboard. Admins must have it.
 - **Public pages**: an optional read-only listener (off by default) with leaderboards, profiles, match results,
   tournaments, as minimal HTML and as JSON.
 - **Discord**: optional webhook posts when someone waits in the ranked 1v1 queue and when a ranked 1v1 result is in.
@@ -53,7 +56,9 @@ This repository is MIT licensed ([`LICENSE`](LICENSE)). Empire League's licence 
 ## Requirements
 
 - Node.js 22.13 or later.
-- No npm dependencies: there is nothing to `npm install`.
+- One npm dependency, pinned to an exact version with a lock file: `@simplewebauthn/server`, which checks passkeys.
+  `npm ci --ignore-scripts` installs it (and the packages it needs) exactly as `package-lock.json` says. Everything
+  else is Node's own.
 
 ## Running locally
 
@@ -249,7 +254,8 @@ bans of a player who is offline; it is shown to admins only.
 ## Admin dashboard
 
 `admin.enabled: true` starts it on `admin.host:admin.port` (127.0.0.1:4319). Log in with an admin account's own name
-and password. No scripts: server-rendered pages and forms.
+and password and a code from its authenticator app (or a recovery code): an admin account must have two-step sign-in
+(see "Two-step sign-in"). No scripts: server-rendered pages and forms.
 
 - `/admin`: online players (kick), queues, live matches, lobbies, recent results, a broadcast to everyone online.
 - `/admin/reports`: the reports queue (open / actioned / dismissed / all); ban or mute the reported player (the report
@@ -271,7 +277,9 @@ Content-Security-Policy, `X-Frame-Options: DENY` and `Cache-Control: no-store`.
 of their own (`account.origin`, for example `https://account.example.com`; when set, the pages answer on that name
 only). A player signs in with the account's own name and password; accounts are still made in the game.
 
-- `/login`, `/logout`: the sign-in. A refusal reads the same for a wrong password and for a name nobody has.
+- `/login`, `/logout`: the sign-in, with a passkey or with the name and password. A refusal reads the same for a
+  wrong password and for a name nobody has.
+- `/two-step`: the authenticator app and the passkeys (add, name, remove).
 - `/password`: a new password, with the current one. It ends every other sign-in of the account: the other browsers,
   the game's kept sessions, the game connection that is open (it gets `signed_out {reason}` and is closed) and the
   admin dashboard's.
@@ -281,6 +289,60 @@ only). A player signs in with the account's own name and password; accounts are 
   when the sign-in is older than `account.freshMinutes`.
 - `/recover`: a lost password: the name, one recovery code and the new password. The same refusal for a wrong name and
   a wrong code; a code is only used up when the new password is accepted.
+
+### Two-step sign-in
+
+An account is protected once it has an authenticator app or at least one passkey (`/two-step`, after a fresh sign-in).
+From then on a password alone signs in nowhere:
+
+- **On the pages** the password is the first half; the second is a code from the app, a recovery code (each works
+  once), or a passkey of that account. A passkey alone is a whole sign-in (it is made and used with the device's own
+  check of the person: a fingerprint, a face, a PIN) and asks for no account name, so there is nothing to try names
+  on.
+- **In the game** `login` is refused with `{t: "error", re: "login", message: 'this account has two-step sign-in: use
+  "Sign in with browser"', twoStep: true}`, and only after the right password: a wrong password reads exactly as for
+  an account without it, so the answer does not tell strangers which accounts are protected. `resume` goes on working
+  for sessions opened after the protection was added; adding or removing a second step ends every older sign-in.
+- **On the admin dashboard** the log-in form takes the code (or a recovery code) with the password, and an admin
+  account without two-step sign-in is not let in at all. The dashboard runs no script, so it has no passkey button.
+- **A sensitive change** (password, authenticator, passkeys, new recovery codes) asks for a fresh sign-in: the
+  password and a code, or a passkey. Each such change ends the account's other sign-ins.
+- **A lost password** (`/recover`) takes one recovery code in place of the password; the second step is still asked
+  for (the app's code, a passkey, or another recovery code) before the new password is put in place. Two-step sign-in
+  stays on.
+- **Wrong second-step codes** count per account: 5 in a quarter of an hour, 20 in a day, then codes are refused for
+  the rest of that time. Only someone who already gave the right password gets that far.
+
+**Authenticator codes** are RFC 6238 (SHA-1, 30 seconds, six digits; `src/totp.mjs`, tested with the RFCs' own
+examples). A code is taken for the half minute before, now and after, and only once. The server has to read the setup
+key to check a code, so it is stored sealed (AES-256-GCM, tied to its account) with a key from `account.keyFile`: a
+file with 32 random bytes that must live outside the database's folder and its backups. Without the file there are no
+authenticator apps on the server; a file that is named but unusable stops the start.
+
+**Passkeys** are checked by `@simplewebauthn/server` (`src/passkeys.mjs` only keeps the records and asks it): the
+challenge (one per request, used once, five minutes), the origin, the site, the signature, user verification and the
+counter. They need `account.origin`: a passkey belongs to that host name and to no other, so the name must be final
+before players add any, and moving the pages to another name makes every passkey useless. The pages load one script
+of our own, `/account.js` (`src/account-client.js`), which only carries bytes between the browser's passkey prompt and
+the server; the pages' Content-Security-Policy allows scripts from their own address and none inline. Every other
+listener keeps forbidding scripts altogether.
+
+Ten **recovery codes** are made when an account gets its first second step, if it has none, and shown once.
+
+At the server's shell (it acts as the operator, above every role):
+
+```
+node src/admin.mjs two-step NAME          # what protects the account: authenticator, passkeys, recovery codes left
+node src/admin.mjs authenticator NAME     # set up an authenticator app for it, in use at once; prints the setup key
+node src/admin.mjs two-step-off NAME      # remove its authenticator and passkeys (a player who lost them all)
+```
+
+`authenticator` is how the first admin gets a second step before the account pages are reachable. `two-step-off` is
+for a player who lost every second step and every recovery code and whom you know to be the owner; the password
+stays. Both end the account's kept sign-ins and are written to the audit log; a game connection that is open at that
+moment stays until it closes.
+
+Tables `totp`, `passkeys`, `passkey_users` (new ones).
 
 One check decides every sign-in (`src/accounts.mjs`), for the game, the admin dashboard and these pages; wrong tries
 count per account name in one counter for all three (`limits.loginFailuresPerAccount`), and per address on the pages

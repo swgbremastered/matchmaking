@@ -84,7 +84,11 @@ export const DEFAULTS = Object.freeze({
     enabled: false,                // the account pages (HTTP): sign-in, password, sign-ins, recovery codes; see HOSTING.md
     host: "127.0.0.1",
     port: 4321,
-    origin: "",                    // the pages' public address (https://account.example.com); set: they answer on that name only
+    origin: "",                    // the pages' public address (https://account.example.com); set: they answer on that name only,
+                                   // and passkeys are made for that name (it must never change afterwards)
+    keyFile: "",                   // a file with 32 random bytes (base64 or hex) that seals authenticator setup keys; keep it
+                                   // outside the database's folder and its backups. Empty: no authenticator apps
+    siteName: "SWGB Remastered",   // the name on the pages, in authenticator apps and in passkey prompts
     secureCookie: "auto",          // as admin.secureCookie
     trustProxy: false,             // behind a reverse proxy on the same host: take X-Forwarded-For / -Proto from it
     sessionDays: 14,               // a browser stays signed in this long
@@ -196,6 +200,8 @@ export function validate(c) {
   if (!["auto", true, false].includes(c.account.secureCookie)) throw new Error('account.secureCookie: "auto" | true | false');
   if (!(c.account.sessionDays > 0)) throw new Error("account.sessionDays must be above 0");
   if (!(c.account.freshMinutes > 0)) throw new Error("account.freshMinutes must be above 0");
+  if (typeof c.account.keyFile !== "string") throw new Error("account.keyFile is a file name");
+  if (typeof c.account.siteName !== "string" || !c.account.siteName.trim() || c.account.siteName.length > 40) throw new Error("account.siteName is 1 to 40 characters");
   if (c.account.origin) {
     let o = null;
     try {

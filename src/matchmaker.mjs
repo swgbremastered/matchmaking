@@ -62,7 +62,7 @@ const roomSettings = (s = {}, base = { popCap: 75, startAge: 1, reveal: false })
 export class Matchmaker {
   constructor({ store, catalog, host = "127.0.0.1", port = 4317, minQueueMs = 15_000, ffaPlayers = 4, acceptMs = 30_000,
     corroborationMs = 60_000, weeklyRotation = WEEKLY_ROTATION, now = () => Date.now(), log = console.log,
-    tls: tlsSource = null, limits = {}, replays = {}, messages = {}, moderation = {}, discord = null, tournaments = {}, seasons = {} } = {}) {
+    tls: tlsSource = null, limits = {}, replays = {}, messages = {}, moderation = {}, discord = null, tournaments = {}, seasons = {}, accountKey = null } = {}) {
     this.store = store;
     this.catalog = catalog;
     this.host = host;
@@ -103,7 +103,7 @@ export class Matchmaker {
     this.parties = new Map();      // partyId -> { id, leaderId, members: [playerId], invites: Set, messages }
     this.presence = new Map();     // playerId -> the last presence told to friends and party
     this.uploads = new Map();      // "match|player" -> [Buffer]
-    this.accounts = new Accounts({ store, mm: this, now, log: this.log, failures: this.loginFailures });
+    this.accounts = new Accounts({ store, mm: this, now, log: this.log, failures: this.loginFailures, key: accountKey });
     this.moderation = new Moderation({ store, mm: this, now, log: this.log, config: moderation });
     this.banCheckAt = now();       // bans made elsewhere (the command line) since then are enforced on the next check
     this.discord = discord;        // a DiscordNotifier, or null
@@ -168,6 +168,7 @@ export class Matchmaker {
     }
     this.store.deleteExpiredSessions(t);
     this.store.acct.sweep(t);
+    this.accounts.sweep();
     for (const l of [this.loginIpLimit, this.registerIpLimit, this.loginFailures, this.messageRate, this.chatRate, this.udpRate,
       this.roomPasswordLimit]) l.sweep();
     for (const [token, r] of this.relays) {
@@ -540,6 +541,7 @@ export class Matchmaker {
     }
     try {
       const playerId = this.accounts.passwordStep(m.name, m.password);
+      this.accounts.refusePasswordAlone(playerId);  // two-step sign-in: the browser, not a password alone
       this.accounts.signedIn(m.name);
       return { playerId };
     } catch (error) {

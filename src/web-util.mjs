@@ -47,11 +47,41 @@ export function readForm(req, max = 16 * 1024) {
   });
 }
 
+// A JSON body (the account pages' passkey requests): an object, or a 400 / 413.
+export function readJson(req, max = 64 * 1024) {
+  return new Promise((resolve, reject) => {
+    let size = 0;
+    const parts = [];
+    req.on("data", (chunk) => {
+      size += chunk.length;
+      if (size > max) {
+        reject(Object.assign(new Error("too large"), { status: 413 }));
+        req.destroy();
+        return;
+      }
+      parts.push(chunk);
+    });
+    req.on("end", () => {
+      try {
+        const value = JSON.parse(Buffer.concat(parts).toString("utf8") || "{}");
+        if (value === null || typeof value !== "object" || Array.isArray(value)) throw new Error("not an object");
+        resolve(value);
+      } catch {
+        reject(Object.assign(new Error("bad request"), { status: 400 }));
+      }
+    });
+    req.on("error", reject);
+  });
+}
+
 export function cookies(req) {
   const out = {};
   for (const part of String(req.headers.cookie ?? "").split(";")) {
     const i = part.indexOf("=");
-    if (i > 0) out[part.slice(0, i).trim()] = decodeURIComponent(part.slice(i + 1).trim());
+    if (i <= 0) continue;
+    try {
+      out[part.slice(0, i).trim()] = decodeURIComponent(part.slice(i + 1).trim());
+    } catch { /* not percent-encoding: no such cookie */ }
   }
   return out;
 }
