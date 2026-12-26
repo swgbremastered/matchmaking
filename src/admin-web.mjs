@@ -161,7 +161,9 @@ export class AdminServer {
       if (!(error instanceof AuthError)) throw error;
       this.log?.event("warn", "admin_login_refused", { name, ip, reason: error.reason });
       if (error.reason === "step_locked") return this.loginPage(req, res, "Too many wrong codes; try again later.", 429);
-      return this.loginPage(req, res, String(form.code ?? "").trim() ? "Wrong code." : "Give the code from your authenticator app, or a recovery code.", 401);
+      // these pages run no script, so they cannot ask for a passkey: an admin who has only passkeys adds an app
+      const noApp = accounts.protection(playerId).totp ? "" : " This account has passkeys but no authenticator app: add one on the account pages to sign in here.";
+      return this.loginPage(req, res, (String(form.code ?? "").trim() ? "Wrong code." : "Give the code from your authenticator app, or a recovery code.") + noApp, 401);
     }
     accounts.signedIn(name);
     const token = randomBytes(32).toString("base64url");

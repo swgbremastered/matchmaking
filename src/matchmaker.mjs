@@ -30,6 +30,7 @@ import { WEEKLY_ROTATION, weeklyQueue } from "./weekly.mjs";
 import { sameVersionText, versionOf } from "./version.mjs";
 import { TokenBucket, WindowLimiter } from "./limits.mjs";
 import { Accounts, AuthError } from "./accounts.mjs";
+import { BrowserLogins, shownLoginCode } from "./browser-login.mjs";
 import { asLogger } from "./log.mjs";
 import { Moderation } from "./moderation.mjs";
 import { Tournaments } from "./tournaments.mjs";
@@ -59,10 +60,12 @@ const roomSettings = (s = {}, base = { popCap: 75, startAge: 1, reveal: false })
   reveal: s.reveal === undefined ? base.reveal : s.reveal === true
 });
 
+const MAX_BROWSER_ASKS = 5;  // codes one connection may ask for
+
 export class Matchmaker {
   constructor({ store, catalog, host = "127.0.0.1", port = 4317, minQueueMs = 15_000, ffaPlayers = 4, acceptMs = 30_000,
     corroborationMs = 60_000, weeklyRotation = WEEKLY_ROTATION, now = () => Date.now(), log = console.log,
-    tls: tlsSource = null, limits = {}, replays = {}, messages = {}, moderation = {}, discord = null, tournaments = {}, seasons = {}, accountKey = null } = {}) {
+    tls: tlsSource = null, limits = {}, replays = {}, messages = {}, moderation = {}, discord = null, tournaments = {}, seasons = {}, accountKey = null, browserLogin = {} } = {}) {
     this.store = store;
     this.catalog = catalog;
     this.host = host;
@@ -104,6 +107,9 @@ export class Matchmaker {
     this.presence = new Map();     // playerId -> the last presence told to friends and party
     this.uploads = new Map();      // "match|player" -> [Buffer]
     this.accounts = new Accounts({ store, mm: this, now, log: this.log, failures: this.loginFailures, key: accountKey });
+    // "Sign in with browser" (src/browser-login.mjs). Off until the account pages say where they are (browserUrl).
+    this.browserLogins = new BrowserLogins({ now, ...browserLogin });
+    this.browserUrl = null;        // null: off; "": on, the pages' address is not known; else the page to open
     this.moderation = new Moderation({ store, mm: this, now, log: this.log, config: moderation });
     this.banCheckAt = now();       // bans made elsewhere (the command line) since then are enforced on the next check
     this.discord = discord;        // a DiscordNotifier, or null
@@ -169,6 +175,7 @@ export class Matchmaker {
     this.store.deleteExpiredSessions(t);
     this.store.acct.sweep(t);
     this.accounts.sweep();
+    this.browserLogins.sweep();
     for (const l of [this.loginIpLimit, this.registerIpLimit, this.loginFailures, this.messageRate, this.chatRate, this.udpRate,
       this.roomPasswordLimit]) l.sweep();
     for (const [token, r] of this.relays) {
@@ -277,15 +284,23 @@ export class Matchmaker {
     socket.on("error", () => {});
     socket.on("close", () => {
       clearTimeout(conn.authTimer);
+      clearTimeout(conn.browserTimer);
+      this.browserLogins.drop(conn);  // a code belongs to its connection
       this.messageRate.forget(conn.id);
       this.onClose(conn);
     });
-    // A control connection logs in (or opens a relay) within authTimeoutMs
+    this.armAuthTimer(conn);
+    return conn;
+  }
+
+  // A control connection logs in (or opens a relay) within authTimeoutMs. While it waits for a browser sign-in the
+  // code's own time counts instead.
+  armAuthTimer(conn) {
+    clearTimeout(conn.authTimer);
     if (this.limits.authTimeoutMs)
       conn.authTimer = setTimeout(() => {
-        if (!conn.player && conn.mode === "control") socket.destroy();
+        if (!conn.player && conn.mode === "control") conn.socket.destroy();
       }, this.limits.authTimeoutMs);
-    return conn;
   }
 
   onData(conn, chunk) {
@@ -388,13 +403,15 @@ export class Matchmaker {
     switch (m.t) {
       case "hello":
         conn.version ??= versionOf(m.version);  // the first one counts: a version cannot change under a queue or a lobby
-        return this.send(conn, { t: "welcome", server: "swgb-matchmaking", protocol: 1 });
+        return this.send(conn, { t: "welcome", server: "swgb-matchmaking", protocol: 1, browserLogin: this.browserUrl !== null });
       case "register":
       case "login":
       case "resume": {
         if (m.t === "register") this.moderation.checkAddress(conn.ip);
         return this.completeLogin(conn, this.authenticate(conn, m), m.t);
       }
+      case "browser_login": return this.browserLoginAsk(conn);
+      case "browser_login_cancel": return this.browserLoginEnd(conn, null);
       case "profile": {
         const target = m.name ? this.store.playerByName(m.name) : this.requirePlayer(conn);
         if (!target) throw new Error("no such player");
@@ -551,6 +568,63 @@ export class Matchmaker {
     }
   }
 
+  // ---- "Sign in with browser" ---------------------------------------------------------------------------------------
+  // The game asks; the answer is a code to show and the page to open. Under the same limits as a log-in, and a
+  // connection may ask only so often, so that asking again and again does not keep it open without ever logging in.
+  browserLoginAsk(conn) {
+    if (conn.player) throw new Error("already logged in");
+    if (this.browserUrl === null) throw new Error("browser sign-in is not set up on this server");
+    const refuse = (reason, text) => {
+      this.log.event("warn", "auth_refused", { request: "browser_login", ip: conn.ip, reason });
+      throw new Error(text);
+    };
+    if (!this.loginIpLimit.take(conn.ip)) refuse("login_rate", "too many log-in attempts; try again in a minute");
+    conn.browserAsks = (conn.browserAsks ?? 0) + 1;
+    if (conn.browserAsks > MAX_BROWSER_ASKS) refuse("browser_asks", "too many codes asked for; connect again");
+    const entry = this.browserLogins.ask(conn);
+    if (!entry) refuse("browser_waiting", "too many browser sign-ins are waiting; try again in a few minutes");
+    clearTimeout(conn.authTimer);
+    clearTimeout(conn.browserTimer);
+    conn.browserTimer = setTimeout(() => this.browserLoginEnd(conn, "the code expired; ask for a new one"), this.browserLogins.ttlMs);
+    this.send(conn, { t: "browser_login", code: shownLoginCode(entry.code), url: this.browserUrl, expiresIn: Math.round(this.browserLogins.ttlMs / 1000) });
+  }
+
+  // The code is over without a log-in: it ran out (the game is told) or the game took it back.
+  browserLoginEnd(conn, why) {
+    clearTimeout(conn.browserTimer);
+    if (!this.browserLogins.drop(conn) && why) return;
+    if (conn.player || conn.socket.destroyed) return;
+    if (why) this.send(conn, { t: "error", re: "browser_login", message: why, expired: true });
+    this.armAuthTimer(conn);
+  }
+
+  // The account pages: what waits behind a typed code (to show before the player confirms), or null.
+  browserLoginWaiting(typed) {
+    const entry = this.browserLogins.find(typed);
+    return entry && !entry.conn.socket.destroyed && !entry.conn.player ? { ip: entry.ip, client: entry.client, at: entry.at } : null;
+  }
+
+  // The account pages: the signed-in player confirmed the code. The code is used up whatever follows; the waiting
+  // connection is logged in like any other (the ban check included). { ok } or { ok: false, refused: why }, where
+  // refused is the game's own refusal (a ban) and its absence means there was no such code.
+  browserLoginApprove(typed, playerId, method) {
+    const entry = this.browserLogins.take(typed);
+    if (!entry) return { ok: false };
+    const conn = entry.conn;
+    clearTimeout(conn.browserTimer);
+    if (conn.socket.destroyed || conn.player || conn.mode !== "control") return { ok: false };
+    try {
+      this.completeLogin(conn, { playerId }, "browser_login", `browser (${method})`);
+    } catch (error) {
+      this.log.event("warn", "auth_refused", { request: "browser_login", ip: conn.ip, reason: "refused", player: playerId });
+      this.send(conn, { t: "error", re: "browser_login", message: error.message, ...(error?.extra ?? {}) });
+      this.armAuthTimer(conn);
+      return { ok: false, refused: error.message };
+    }
+    this.refreshPresence();
+    return { ok: true };
+  }
+
   // The steps after the account is known, whichever way it was proved (a password, a kept session, a new account):
   // the ban check, then the session, the connection that takes over from an older one, and what waits for the player.
   // who: { playerId } (a session is opened here, after the ban check) or { token, player } (it exists already).
@@ -572,6 +646,8 @@ export class Matchmaker {
     conn.player = auth.player;
     this.online.set(playerId, conn);
     clearTimeout(conn.authTimer);
+    clearTimeout(conn.browserTimer);
+    this.browserLogins.drop(conn);  // logged in another way meanwhile: a code still waiting is over
     this.log.event("info", how, { player: auth.player.name, ip: conn.ip, tls: conn.secure, version: conn.version || undefined });
     this.send(conn, { t: "auth", token: auth.token, player: auth.player, role: this.store.mod.role(playerId) });
     return this.afterAuth(conn);

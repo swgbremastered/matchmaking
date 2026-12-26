@@ -51,6 +51,7 @@ const csrfOf = (token) => createHmac("sha256", token).update("csrf").digest("bas
 
 // What a page says after a change. An address names one of these; it never carries the text itself.
 const NOTES = Object.freeze({
+  linked: "The game is signed in. You can go back to it; this page can be closed.",
   password: "The password is changed. Every other sign-in of this account has ended.",
   recovered: "The password is changed and you are signed in. Every other sign-in of this account has ended. That recovery code is used up.",
   ended: "That sign-in has ended.",
@@ -63,12 +64,14 @@ const NOTES = Object.freeze({
 });
 
 // Where a sign-in or a confirmation may send the browser afterwards: our own pages only.
-const NEXT = new Set(["/", "/password", "/sessions", "/recovery-codes", "/two-step"]);
+const NEXT = new Set(["/", "/password", "/sessions", "/recovery-codes", "/two-step", "/link"]);
 const nextOf = (value) => (NEXT.has(String(value ?? "")) ? String(value) : "/");
+const LINK_TRIES = 10;  // wrong game codes one account may type in a quarter of an hour
+const agoText = (ms) => (ms < 60_000 ? "less than a minute ago" : `${Math.floor(ms / 60_000)} minute${ms < 120_000 ? "" : "s"} ago`);
 const PRE_PATHS = new Set(["/login", "/recover", "/login/step"]);
 // the account's own menu, and which entry each page's title belongs to
-const TABS = [["/", "Overview"], ["/password", "Password"], ["/two-step", "Two-step sign-in"], ["/sessions", "Signed in"], ["/recovery-codes", "Recovery codes"]];
-const TAB_OF = { "Your account": "/", "Password": "/password", "Two-step sign-in": "/two-step", "Where you are signed in": "/sessions", "Recovery codes": "/recovery-codes" };
+const TABS = [["/", "Overview"], ["/link", "Sign in to the game"], ["/password", "Password"], ["/two-step", "Two-step sign-in"], ["/sessions", "Signed in"], ["/recovery-codes", "Recovery codes"]];
+const TAB_OF = { "Your account": "/", "Sign in to the game": "/link", "Password": "/password", "Two-step sign-in": "/two-step", "Where you are signed in": "/sessions", "Recovery codes": "/recovery-codes" };
 const SIGNED_IN_PATHS = new Set(["/confirm", "/recovery-codes/new"]);  // pages of ours that are no place to arrive at
 const API_PATHS = new Set(["/passkeys/sign-in/options", "/passkeys/sign-in/verify", "/passkeys/register/options", "/passkeys/register/verify"]);
 
@@ -140,6 +143,7 @@ export class AccountServer {
     this.now = now;
     this.log = log;
     this.loginLimit = new WindowLimiter({ limit: this.config.loginPerIpPerMinute, windowMs: 60_000, now });
+    this.linkTries = new WindowLimiter({ limit: LINK_TRIES, windowMs: 15 * 60_000, now });  // wrong game codes, per account
     this.requestLimit = new WindowLimiter({ limit: this.config.requestsPerMinute, windowMs: 60_000, now });
     this.steps = new Short(now);       // sha256(step cookie) -> { playerId, name, next, waiting }
     this.challenges = new Short(now);  // who asked -> the passkey challenge they were given
@@ -160,18 +164,21 @@ export class AccountServer {
     this.server.requestTimeout = 15_000;
     this.port = await listen(this.server, this.config.port, this.config.host);
     this.usePasskeys();
-    this.sweepTimer = setInterval(() => [this.loginLimit, this.requestLimit, this.steps, this.challenges, this.newCodes].forEach((l) => l.sweep()), 60_000);
+    this.sweepTimer = setInterval(() => [this.loginLimit, this.requestLimit, this.linkTries, this.steps, this.challenges, this.newCodes].forEach((l) => l.sweep()), 60_000);
     this.sweepTimer.unref();
     return this;
   }
 
   // Passkeys belong to the pages' own name, so there are none until the config says what it is (account.origin).
   usePasskeys() {
+    // the game may now offer "Sign in with browser"; with the pages' address known it is told which page to open
+    this.mm.browserUrl = this.config.origin ? `${this.config.origin}/link` : "";
     this.passkeys = passkeyOrigin(this.config.origin) ? new Passkeys({ db: this.db, origin: this.config.origin, rpName: this.config.siteName, now: this.now }) : null;
   }
 
   async stop() {
     clearInterval(this.sweepTimer);
+    this.mm.browserUrl = null;
     if (this.server) await new Promise((resolve) => this.server.close(resolve));
   }
 
@@ -296,6 +303,9 @@ export class AccountServer {
         return this.redirect(req, res, "/login", { "set-cookie": this.cookie(req, SESSION, "", 0) });
       case "GET /confirm": return this.confirmPage(req, res, s, nextOf(url.searchParams.get("next")));
       case "POST /confirm": return this.confirm(req, res, s, form, ip);
+      case "GET /link": return this.linkPage(req, res, s, { note });
+      case "POST /link": return this.link(req, res, s, form, ip, false);
+      case "POST /link/confirm": return this.link(req, res, s, form, ip, true);
       case "GET /password": return this.passwordPage(req, res, s);
       case "POST /password": return this.password(req, res, s, form, ip);
       case "GET /sessions": return this.html(req, res, 200, this.frame(s, "Where you are signed in", this.sessionsBody(s), note));
@@ -559,6 +569,52 @@ ${p.any ? `<label>${p.totp ? "Code from your authenticator app, or a recovery co
     }
     this.db.confirmWebSession(s.hash, this.now());
     return this.redirect(req, res, next);
+  }
+
+  // ---- "Sign in with browser": the game shows a code, the player types it here ------------------------------------
+  // The code comes in a form's body only, never in an address: a link that carried one could be sent to someone, and
+  // their confirming it would sign the sender's game in to their account.
+  linkPage(req, res, s, { note = "", error = "", status = 200, waiting = null, code = "" } = {}) {
+    const body = waiting
+      ? `<section><h2>Sign the game in?</h2>
+<p>A game is waiting to be signed in as <b>${esc(s.player.name)}</b>:</p>
+<table><tr><th>Asked</th><td>${agoText(this.now() - waiting.at)}</td></tr>
+<tr><th>From</th><td>${esc(waiting.ip)}${waiting.ip === clientIp(req, this.config.trustProxy) ? " (the same address as this browser)" : " (not this browser's address)"}</td></tr>
+<tr><th>Game version</th><td>${esc(waiting.client || "not said")}</td></tr></table>
+<p><b>Only go on if you pressed "Sign in with browser" in your own game just now.</b> If someone else gave you this code, stop:
+it would let them play as you. Nobody from the team will ever ask you to type a code here.</p>
+<form class="inline" method="post" action="/link/confirm">${this.csrf(s)}<input type="hidden" name="code" value="${esc(code)}"><button>Sign the game in</button></form>
+<p><a href="/link">No, stop</a></p></section>`
+      : `<section><h2>Sign in to the game</h2>${error ? `<p class="bad">${esc(error)}</p>` : ""}
+<p>In the game, press <b>Sign in with browser</b>. It shows a code: type it here.</p>
+<form class="stack" method="post" action="/link">${this.csrf(s)}
+<label>Code from the game<br><input name="code" autocomplete="off" autocapitalize="characters" spellcheck="false" required maxlength="20" placeholder="XXXX-XXXX" autofocus></label>
+<button>Continue</button></form>
+<p class="muted">The code works once and for a few minutes. Only type a code that your own game shows you.</p></section>`;
+    this.html(req, res, status, this.frame(s, "Sign in to the game", body, note));
+  }
+
+  // confirmed false: the typed code is looked up and what waits is shown; true: the player said yes.
+  link(req, res, s, form, ip, confirmed) {
+    const none = "That code is not waiting. Check it, or press Sign in with browser in the game again for a new one.";
+    if (this.linkTries.blocked(s.playerId)) return this.linkPage(req, res, s, { error: "Too many wrong codes; try again in a quarter of an hour.", status: 429 });
+    if (!this.loginLimit.take(ip)) return this.linkPage(req, res, s, { error: "Too many tries; wait a minute.", status: 429 });
+    const miss = () => {
+      this.linkTries.add(s.playerId);
+      this.log?.event("warn", "browser_login_refused", { player: s.player.name, ip, reason: "no_such_code" });
+      return this.linkPage(req, res, s, { error: none, status: 404 });
+    };
+    if (!confirmed) {
+      const waiting = this.mm.browserLoginWaiting(form.code);
+      return waiting ? this.linkPage(req, res, s, { waiting, code: String(form.code) }) : miss();
+    }
+    const result = this.mm.browserLoginApprove(form.code, s.playerId, s.method);
+    if (result.ok) {
+      this.log?.event("info", "browser_login_approved", { player: s.player.name, ip });
+      return this.redirect(req, res, "/link?done=linked");
+    }
+    if (result.refused === undefined) return miss();
+    return this.linkPage(req, res, s, { error: `The game was not signed in: ${result.refused}.`, status: 403 });
   }
 
   // ---- pages ------------------------------------------------------------------------------------------------------

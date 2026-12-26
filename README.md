@@ -27,6 +27,8 @@ It is a fork of the server side of [Empire League](https://github.com/ForgeableS
   and lobbies, recent results, the reports queue with ban / mute / dismiss, bans and mutes, the audit log, a broadcast.
 - **Account pages**: an HTTP listener of its own (off by default) where a player signs in, changes the password, sees
   and ends the account's sign-ins, and makes recovery codes for a lost password.
+- **Sign in with browser**: the game shows a short code, the player types it on the account pages, and the waiting
+  game is logged in. The way in for accounts with two-step sign-in or passkeys (server side; the game's side is next).
 - **Two-step sign-in and passkeys**: an authenticator app's codes, or passkeys (Windows Hello, a phone, a security
   key), set up on the account pages. The server refuses a password alone for such an account at every door: the pages,
   the game's log-in and the admin dashboard. Admins must have it.
@@ -280,6 +282,7 @@ only). A player signs in with the account's own name and password; accounts are 
 - `/login`, `/logout`: the sign-in, with a passkey or with the name and password. A refusal reads the same for a
   wrong password and for a name nobody has.
 - `/two-step`: the authenticator app and the passkeys (add, name, remove).
+- `/link`: the code a game shows after "Sign in with browser" (below).
 - `/password`: a new password, with the current one. It ends every other sign-in of the account: the other browsers,
   the game's kept sessions, the game connection that is open (it gets `signed_out {reason}` and is closed) and the
   admin dashboard's.
@@ -360,6 +363,55 @@ keeps its SHA-256 only (`web_sessions`), so a restart signs nobody out, and a co
 token. Every form carries a CSRF token; a POST whose `Origin` or `Sec-Fetch-Site` says it came from elsewhere is
 refused. Recovery codes are kept as hashes (`recovery_codes`). `game_session_info` keeps when and from where each game
 session was opened, for the list. All three tables are new ones.
+
+### Sign in with browser (the game's side)
+
+The game has no browser inside, so it cannot ask for a passkey or lead through two steps. Instead it asks the server
+for a code, shows it, and opens the account pages; the player, signed in there, types the code and confirms; the
+game's waiting connection is then logged in as with `login`. All of it on the game's ordinary control connection
+(TLS where the server has it), before any log-in:
+
+| The game sends | The server answers |
+|---|---|
+| `{"t":"hello","client":…,"version":…}` | `{"t":"welcome",…,"browserLogin":true}` when the server offers it; show the button only then |
+| `{"t":"browser_login"}` | `{"t":"browser_login","code":"K7PM-2XQD","url":"https://account.example.com/link","expiresIn":300}` |
+| (nothing: it waits) | `{"t":"auth","token":…,"player":…,"role":…}` once the player confirmed: the same message as after `login`, and the token resumes the same way ("keep me signed in") |
+| | `{"t":"error","re":"browser_login","message":"the code expired; ask for a new one","expired":true}` when the code ran out; the connection stays open for a new `browser_login` or a `login` |
+| | `{"t":"error","re":"browser_login","message":…}` when the player confirmed but the account may not log in (a ban, with the fields a refused `login` has) |
+| `{"t":"browser_login_cancel"}` | nothing; the code is over (the player closed the dialog) |
+
+What the game does:
+
+1. Send `browser_login`. Show `code` large, with words like "Type this code on the account page", and open `url` in
+   the system's browser. **Open `url` exactly as given and never add the code to it.** `url` is `""` when the server
+   does not know its pages' address; then only show the code and tell the player to open the account page.
+2. Wait for `auth` (log in as usual) or an `error` with `re: "browser_login"` (show `message`; with `expired`, offer
+   to ask again). `expiresIn` is in seconds, for a countdown.
+3. If the player closes the dialog, send `browser_login_cancel`. Closing the connection ends the code as well.
+
+A refused `login` with `twoStep: true` means this account can only get in this way: say so and offer the button.
+
+Rules the server keeps, whatever a client does:
+
+- The code is in no link. The page takes it from the form the player fills in, never from the address: a link with a
+  code in it could be sent to a player, whose confirming would sign the sender's game in to that player's account.
+  For the same reason the page shows what is waiting (when it was asked, from which address, which game version) and
+  asks before anything happens.
+- A code works once and for five minutes, and belongs to the connection that asked. It is over when that connection
+  closes, logs in another way, asks again (the newer code replaces it) or takes it back.
+- Wrong, used, expired and unknown codes get the same answer on the page. An account may type ten wrong codes in a
+  quarter of an hour; asking counts against the address's log-in limit; one connection may ask five times; five codes
+  may wait per address and 500 in all.
+- A connection that waits for the browser is kept open for the code's time in place of the short time a connection
+  otherwise has to log in (`limits.authTimeoutMs`), and gets that short time again when the code is over.
+- The log-in itself is the ordinary one: the ban check, the takeover of an older connection, the session list (the
+  session shows as "browser" with how the browser was signed in).
+
+The engine does not have this yet: it is the next step on the game's side.
+
+The admin dashboard runs no script and so cannot ask for a passkey. An admin whose account has passkeys but no
+authenticator app adds an app on the account pages to sign in to the dashboard (a recovery code works too, once
+each).
 
 ## Public pages and API
 
@@ -446,7 +498,7 @@ Newline-delimited JSON on the TCP port; every message has `t`. Requests: `hello`
 `mod_mute`, `mod_unmute`, `mod_kick`, `mod_role`, `mod_broadcast`, `mod_reports`, `mod_report_resolve`, `mod_bans`,
 `mod_mutes`, `mod_audit`, `mod_lookup`, `tournaments`, `tournament_get`, `tournament_create`, `tournament_start`,
 `tournament_cancel`, `tournament_set_winner`, `tournament_join`, `tournament_leave`, `tournament_chat`, `seasons`,
-`season`, `season_records`. Events: `welcome`, `auth`, `profile`,
+`season`, `season_records`, `browser_login`, `browser_login_cancel`. Events: `welcome`, `auth`, `browser_login`, `profile`,
 `leaderboard`, `maps`, `weekly`, `queue`, `match_found`, `match_accepted`, `match_cancelled`, `match_start`,
 `match_resumed`, `connect`, `punch`, `relay`, `rooms`, `room`, `chat`, `friends`, `friend_request`, `presence`, `dm`,
 `dm_history`, `party`, `party_invite`, `party_invite_closed`, `party_chat`, `history`, `replay_chunk`,
