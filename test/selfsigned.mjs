@@ -38,7 +38,7 @@ const ECDSA_SHA256 = seq(oid("1.2.840.10045.4.3.2"));
 export function selfSigned({ names = ["localhost"], cn = names[0] ?? "localhost", days = 2, notBefore = new Date(Date.now() - 3_600_000) } = {}) {
   const { publicKey, privateKey } = generateKeyPairSync("ec", { namedCurve: "P-256" });
   const serial = randomBytes(12);
-  serial[0] &= 0x7f;  // positive
+  serial[0] = (serial[0] & 0x7f) | 0x40;  // positive, and no leading zero byte (DER refuses a padded number)
   const name = seq(set(seq(oid("2.5.4.3"), utf8(cn))));
   const san = seq(...names.map((n) => (n.startsWith("ip:") ? tlv(0x87, Buffer.from(n.slice(3).split(".").map(Number))) : tlv(0x82, Buffer.from(n, "ascii")))));
   const extensions = tlv(0xa3, seq(
