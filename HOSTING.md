@@ -15,6 +15,7 @@ The game client has a built-in default server address. To use your server instea
 | 4317 | UDP | the hole-punch rendezvous | yes |
 | 4318 | TCP (HTTP) | `GET /health`, the status as JSON | no: 127.0.0.1 inside the container only (Docker's health check) |
 | 4320 | TCP (HTTP) | the public pages and JSON API (`web.enabled`, off by default) | through a TLS reverse proxy, if you want them public |
+| 4321 | TCP (HTTP) | the account pages (`account.enabled`, off by default) | through a TLS reverse proxy only, on a name of their own |
 | 4319 | TCP (HTTP) | the admin dashboard (`admin.enabled`, off by default) | no: the host's 127.0.0.1 only, reached over SSH or a TLS reverse proxy |
 
 - **TLS**: the server speaks TLS 1.2+ on its TCP port. The game client checks the certificate against the Windows
@@ -188,6 +189,30 @@ publish `127.0.0.1:4320:4320/tcp`, and serve them through a TLS reverse proxy on
 `https://stats.swgb.example.com/` -> `http://127.0.0.1:4320`), which should replace any `X-Forwarded-For` the client
 sent. Replays stay private unless `web.replays` is true. The pages are cacheable for `web.cacheSeconds`, so a caching
 proxy or CDN in front takes most of the load.
+
+### The account pages
+
+Off by default. They are where players change a password and end sign-ins, so they must only ever be reached over
+TLS, on a name of their own (not a path of another site):
+
+```json
+{ "account": { "enabled": true, "host": "0.0.0.0", "origin": "https://account.swgb.example.com", "trustProxy": true } }
+```
+
+```yaml
+    ports:
+      - "127.0.0.1:4321:4321/tcp"
+```
+
+- DNS: a record for `account.swgb.example.com` pointing at the host.
+- The reverse proxy: `https://account.swgb.example.com/` -> `http://127.0.0.1:4321`, with a certificate for that name.
+  It must replace any `X-Forwarded-For` and `X-Forwarded-Proto` the client sent with its own, and pass the `Host`
+  header through unchanged (the pages refuse any other name once `account.origin` is set).
+- `trustProxy: true` lets the per-address limits see the player's address and marks the cookie `Secure`.
+- Never publish 4321 on a public address without TLS: passwords would cross in the clear.
+
+The database then also holds the pages' session hashes with the address and browser of each sign-in, and recovery-code
+hashes: keep backups as private as before.
 
 ### Discord
 

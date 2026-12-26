@@ -7,6 +7,7 @@ import { createHash, randomBytes, scryptSync, timingSafeEqual } from "node:crypt
 import { CASUAL_POOLS, POOLS, isCasualPool } from "./rating-pool.mjs";
 import { START_RATING, divisionForRating, ffaRatingChanges, teamRatingChange } from "./elo.mjs";
 import { ModerationStore } from "./moderation-store.mjs";
+import { AccountStore } from "./account-store.mjs";
 
 const SESSION_MS = 30 * 24 * 60 * 60 * 1000;
 // The account rules (config "accounts"); a Store made without them keeps these.
@@ -52,6 +53,7 @@ export class Store {
     if (!columns.has("casual_pool")) this.db.exec("ALTER TABLE matches ADD COLUMN casual_pool TEXT");
     if (!columns.has("week")) this.db.exec("ALTER TABLE matches ADD COLUMN week TEXT");
     this.mod = new ModerationStore(this.db);
+    this.acct = new AccountStore(this.db);
   }
 
   close() {
@@ -107,6 +109,14 @@ export class Store {
     const given = Buffer.from(hashPassword(password, row?.pw_salt ?? "x"), "hex");
     if (!row || !timingSafeEqual(given, Buffer.from(row.pw_hash, "hex"))) throw new Error("wrong name or password");
     return row.id;
+  }
+
+  // A new password for an account that exists (the account pages: a change, or a lost password).
+  setPassword(playerId, password) {
+    this.checkPassword(password);
+    const salt = randomBytes(16).toString("hex");
+    if (this.db.prepare("UPDATE players SET pw_salt = ?, pw_hash = ? WHERE id = ?").run(salt, hashPassword(password, salt), playerId).changes !== 1)
+      throw new Error("no such account");
   }
 
   openSession(playerId) {

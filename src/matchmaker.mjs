@@ -29,6 +29,7 @@ import { casualPoolForQueue, ratingPoolForQueue } from "./rating-pool.mjs";
 import { WEEKLY_ROTATION, weeklyQueue } from "./weekly.mjs";
 import { sameVersionText, versionOf } from "./version.mjs";
 import { TokenBucket, WindowLimiter } from "./limits.mjs";
+import { Accounts, AuthError } from "./accounts.mjs";
 import { asLogger } from "./log.mjs";
 import { Moderation } from "./moderation.mjs";
 import { Tournaments } from "./tournaments.mjs";
@@ -102,6 +103,7 @@ export class Matchmaker {
     this.parties = new Map();      // partyId -> { id, leaderId, members: [playerId], invites: Set, messages }
     this.presence = new Map();     // playerId -> the last presence told to friends and party
     this.uploads = new Map();      // "match|player" -> [Buffer]
+    this.accounts = new Accounts({ store, mm: this, now, log: this.log, failures: this.loginFailures });
     this.moderation = new Moderation({ store, mm: this, now, log: this.log, config: moderation });
     this.banCheckAt = now();       // bans made elsewhere (the command line) since then are enforced on the next check
     this.discord = discord;        // a DiscordNotifier, or null
@@ -165,6 +167,7 @@ export class Matchmaker {
       if (deleted) this.log.event("info", "replays_deleted", { count: deleted, olderThanDays: this.retentionDays });
     }
     this.store.deleteExpiredSessions(t);
+    this.store.acct.sweep(t);
     for (const l of [this.loginIpLimit, this.registerIpLimit, this.loginFailures, this.messageRate, this.chatRate, this.udpRate,
       this.roomPasswordLimit]) l.sweep();
     for (const [token, r] of this.relays) {
@@ -389,22 +392,7 @@ export class Matchmaker {
       case "login":
       case "resume": {
         if (m.t === "register") this.moderation.checkAddress(conn.ip);
-        const auth = this.authenticate(conn, m);
-        this.moderation.checkLogin(auth.player.id, conn.ip);
-        this.store.mod.noteAddress(auth.player.id, conn.ip, this.now());
-        conn.version ??= "";  // logged in without a hello: none said
-        const previous = this.online.get(auth.player.id);
-        if (previous && previous !== conn) {
-          if (previous.version !== conn.version) this.dropForVersion(auth.player);
-          this.online.delete(auth.player.id);  // the newer connection takes over (the game after the menu)
-          previous.player = null;
-        }
-        conn.player = auth.player;
-        this.online.set(auth.player.id, conn);
-        clearTimeout(conn.authTimer);
-        this.log.event("info", m.t, { player: auth.player.name, ip: conn.ip, tls: conn.secure, version: conn.version || undefined });
-        this.send(conn, { t: "auth", token: auth.token, player: auth.player, role: this.store.mod.role(auth.player.id) });
-        return this.afterAuth(conn);
+        return this.completeLogin(conn, this.authenticate(conn, m), m.t);
       }
       case "profile": {
         const target = m.name ? this.store.playerByName(m.name) : this.requirePlayer(conn);
@@ -550,16 +538,41 @@ export class Matchmaker {
         refuse("bad_session", error.message);
       }
     }
-    const key = name.toLowerCase();
-    if (this.loginFailures.blocked(key)) refuse("account_locked", "too many failed log-ins for that name; try again later");
     try {
-      const auth = this.store.login(m.name, m.password);
-      this.loginFailures.clear(key);
-      return auth;
+      const playerId = this.accounts.passwordStep(m.name, m.password);
+      this.accounts.signedIn(m.name);
+      return { playerId };
     } catch (error) {
-      this.loginFailures.add(key);
-      return refuse("bad_password", error.message);
+      if (!(error instanceof AuthError)) throw error;
+      this.log.event("warn", "auth_refused", { request: m.t, name: name || undefined, ip: conn.ip, reason: error.reason });
+      throw error;
     }
+  }
+
+  // The steps after the account is known, whichever way it was proved (a password, a kept session, a new account):
+  // the ban check, then the session, the connection that takes over from an older one, and what waits for the player.
+  // who: { playerId } (a session is opened here, after the ban check) or { token, player } (it exists already).
+  completeLogin(conn, who, how, method = "password") {
+    const playerId = who.playerId ?? who.player.id;
+    this.moderation.checkLogin(playerId, conn.ip);
+    const at = this.now();
+    const auth = who.token ? who : this.store.openSession(playerId);
+    if (how === "resume") this.store.acct.touchGameSession(auth.token, { now: at, ip: conn.ip });
+    else this.store.acct.noteGameSession(auth.token, playerId, { now: at, ip: conn.ip, client: conn.version || null, method });
+    this.store.mod.noteAddress(playerId, conn.ip, at);
+    conn.version ??= "";  // logged in without a hello: none said
+    const previous = this.online.get(playerId);
+    if (previous && previous !== conn) {
+      if (previous.version !== conn.version) this.dropForVersion(auth.player);
+      this.online.delete(playerId);  // the newer connection takes over (the game after the menu)
+      previous.player = null;
+    }
+    conn.player = auth.player;
+    this.online.set(playerId, conn);
+    clearTimeout(conn.authTimer);
+    this.log.event("info", how, { player: auth.player.name, ip: conn.ip, tls: conn.secure, version: conn.version || undefined });
+    this.send(conn, { t: "auth", token: auth.token, player: auth.player, role: this.store.mod.role(playerId) });
+    return this.afterAuth(conn);
   }
 
   // ---- ranked queues -----------------------------------------------------------------------------------------------

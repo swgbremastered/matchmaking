@@ -80,6 +80,18 @@ export const DEFAULTS = Object.freeze({
     sessionHours: 12,
     loginPerIpPerMinute: 10
   },
+  account: {
+    enabled: false,                // the account pages (HTTP): sign-in, password, sign-ins, recovery codes; see HOSTING.md
+    host: "127.0.0.1",
+    port: 4321,
+    origin: "",                    // the pages' public address (https://account.example.com); set: they answer on that name only
+    secureCookie: "auto",          // as admin.secureCookie
+    trustProxy: false,             // behind a reverse proxy on the same host: take X-Forwarded-For / -Proto from it
+    sessionDays: 14,               // a browser stays signed in this long
+    freshMinutes: 10,              // a sensitive change asks for the password again after this long
+    loginPerIpPerMinute: 10,       // sign-in, lost-password and confirm tries per address
+    requestsPerMinute: 120         // every request, per address
+  },
   web: {
     enabled: false,                // the public read-only pages and JSON API (leaderboards, profiles, matches, tournaments)
     host: "127.0.0.1",
@@ -180,6 +192,17 @@ export function validate(c) {
   if (!(c.admin.sessionHours > 0)) throw new Error("admin.sessionHours must be above 0");
   posInt(c.admin.loginPerIpPerMinute, "admin.loginPerIpPerMinute");
   for (const k of ["port", "requestsPerMinute", "cacheSeconds"]) posInt(c.web[k], `web.${k}`);
+  for (const k of ["port", "loginPerIpPerMinute", "requestsPerMinute"]) posInt(c.account[k], `account.${k}`);
+  if (!["auto", true, false].includes(c.account.secureCookie)) throw new Error('account.secureCookie: "auto" | true | false');
+  if (!(c.account.sessionDays > 0)) throw new Error("account.sessionDays must be above 0");
+  if (!(c.account.freshMinutes > 0)) throw new Error("account.freshMinutes must be above 0");
+  if (c.account.origin) {
+    let o = null;
+    try {
+      o = new URL(c.account.origin);
+    } catch { /* refused below */ }
+    if (!o || !/^https?:$/.test(o.protocol) || o.origin !== c.account.origin) throw new Error("account.origin is an address like https://account.example.com (no path, no trailing slash)");
+  }
   if (c.discord.webhookUrl && !/^https:\/\//.test(c.discord.webhookUrl)) throw new Error("discord.webhookUrl must be an https:// address");
   for (const k of ["perPlayerPerHour", "timeoutMs"]) posInt(c.discord[k], `discord.${k}`);
   for (const k of ["maxPlayers", "retrySeconds", "defaultNoShowMinutes", "maxOpen"]) posInt(c.tournaments[k], `tournaments.${k}`);

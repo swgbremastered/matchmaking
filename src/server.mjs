@@ -17,6 +17,7 @@ import { HealthServer } from "./health.mjs";
 import { grantConfigAdmins } from "./moderation.mjs";
 import { AdminServer } from "./admin-web.mjs";
 import { PublicWeb } from "./public-web.mjs";
+import { AccountServer } from "./account-web.mjs";
 import { DiscordNotifier } from "./discord.mjs";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -70,6 +71,16 @@ if (c.web.enabled) {
     log.event("error", "web_failed", { host: c.web.host, port: c.web.port, error: error.code ?? error.message });
   }
 }
+let account = null;
+if (c.account.enabled) {
+  try {
+    account = await new AccountServer({ mm, config: c.account, log }).start();
+    log.event("info", "account_listening", { host: c.account.host, port: account.port, origin: c.account.origin || null });
+  } catch (error) {
+    account = null;
+    log.event("error", "account_failed", { host: c.account.host, port: c.account.port, error: error.code ?? error.message });
+  }
+}
 let stopping = false;
 const stop = async (signal) => {
   if (stopping) return;
@@ -79,6 +90,7 @@ const stop = async (signal) => {
   await health?.stop();
   await admin?.stop();
   await web?.stop();
+  await account?.stop();
   await mm.stop();
   store.close();
   process.exit(0);

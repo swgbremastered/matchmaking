@@ -9,6 +9,7 @@
 import http from "node:http";
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { WindowLimiter } from "./limits.mjs";
+import { AuthError } from "./accounts.mjs";
 import { describeUntil } from "./moderation-store.mjs";
 import { SECURITY_HEADERS, clientIp, cookies, esc, isHttps, listen, page, readForm, when } from "./web-util.mjs";
 
@@ -30,6 +31,10 @@ export class AdminServer {
     this.log = log;
     this.sessions = new Map();  // token -> { playerId, csrf, expires }
     this.loginLimit = new WindowLimiter({ limit: this.config.loginPerIpPerMinute, windowMs: 60_000, now });
+    // "sign out everywhere" and a password change on the account pages end the dashboard's sessions too
+    mm.accounts.enders.push((playerId) => {
+      for (const [token, s] of this.sessions) if (s.playerId === playerId) this.sessions.delete(token);
+    });
   }
 
   async start() {
@@ -128,21 +133,20 @@ export class AdminServer {
     if (!same(form.csrf, cookies(req)[LOGIN_COOKIE])) return this.loginPage(req, res, "The form expired; try again.", 403);
     if (!this.loginLimit.take(ip)) return this.loginPage(req, res, "Too many log-in attempts; wait a minute.", 429);
     const name = String(form.name ?? "").slice(0, 64);
-    const key = `admin:${name.toLowerCase()}`;
-    if (this.mm.loginFailures.blocked(key)) return this.loginPage(req, res, "Too many failed log-ins for that name; try again later.", 429);
     let playerId;
-    try {
-      playerId = this.store.verifyPassword(name, form.password);
-    } catch {
-      this.mm.loginFailures.add(key);
-      this.log?.event("warn", "admin_login_refused", { name, ip, reason: "bad_password" });
+    try {  // the one sign-in check every door uses (src/accounts.mjs); wrong tries count with the game's
+      playerId = this.mm.accounts.passwordStep(name, form.password);
+    } catch (error) {
+      if (!(error instanceof AuthError)) throw error;
+      this.log?.event("warn", "admin_login_refused", { name, ip, reason: error.reason });
+      if (error.reason === "account_locked") return this.loginPage(req, res, "Too many failed log-ins for that name; try again later.", 429);
       return this.loginPage(req, res, "Wrong name or password, or not an admin.", 401);
     }
     if (this.store.mod.role(playerId) !== "admin") {
       this.log?.event("warn", "admin_login_refused", { name, ip, reason: "not_admin" });
       return this.loginPage(req, res, "Wrong name or password, or not an admin.", 401);
     }
-    this.mm.loginFailures.clear(key);
+    this.mm.accounts.signedIn(name);
     const token = randomBytes(32).toString("base64url");
     const maxAge = Math.round(this.config.sessionHours * 3600);
     this.sessions.set(token, { playerId, csrf: randomBytes(18).toString("base64url"), expires: this.now() + maxAge * 1000 });

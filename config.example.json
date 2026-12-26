@@ -75,6 +75,18 @@
     "sessionHours": 12,
     "loginPerIpPerMinute": 10
   },
+  "account": {
+    "enabled": false,
+    "host": "127.0.0.1",
+    "port": 4321,
+    "origin": "",
+    "secureCookie": "auto",
+    "trustProxy": false,
+    "sessionDays": 14,
+    "freshMinutes": 10,
+    "loginPerIpPerMinute": 10,
+    "requestsPerMinute": 120
+  },
   "web": {
     "enabled": false,
     "host": "127.0.0.1",

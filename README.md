@@ -25,6 +25,8 @@ It is a fork of the server side of [Empire League](https://github.com/ForgeableS
   for a logged-in moderator and from the server's shell (`src/admin.mjs`).
 - **Admin dashboard**: an HTTP page of its own (off by default, 127.0.0.1): online players, queues, live matches
   and lobbies, recent results, the reports queue with ban / mute / dismiss, bans and mutes, the audit log, a broadcast.
+- **Account pages**: an HTTP listener of its own (off by default) where a player signs in, changes the password, sees
+  and ends the account's sign-ins, and makes recovery codes for a lost password.
 - **Public pages**: an optional read-only listener (off by default) with leaderboards, profiles, match results,
   tournaments, as minimal HTML and as JSON.
 - **Discord**: optional webhook posts when someone waits in the ranked 1v1 queue and when a ranked 1v1 result is in.
@@ -263,6 +265,34 @@ and every request checks again that the account is still an admin. Log-in attemp
 (`admin.loginPerIpPerMinute`) and share the game's lock-out per account name. Pages are sent with a strict
 Content-Security-Policy, `X-Frame-Options: DENY` and `Cache-Control: no-store`.
 
+## Account pages
+
+`account.enabled: true` starts them on `account.host:account.port` (127.0.0.1:4321), for a TLS reverse proxy on a name
+of their own (`account.origin`, for example `https://account.example.com`; when set, the pages answer on that name
+only). A player signs in with the account's own name and password; accounts are still made in the game.
+
+- `/login`, `/logout`: the sign-in. A refusal reads the same for a wrong password and for a name nobody has.
+- `/password`: a new password, with the current one. It ends every other sign-in of the account: the other browsers,
+  the game's kept sessions, the game connection that is open (it gets `signed_out {reason}` and is closed) and the
+  admin dashboard's.
+- `/sessions`: where the account is signed in (browsers and game sessions, with address and time), a button to end
+  each, and **Sign out everywhere**.
+- `/recovery-codes`: ten codes, shown once, each good once; new ones replace the old. The password is asked for again
+  when the sign-in is older than `account.freshMinutes`.
+- `/recover`: a lost password: the name, one recovery code and the new password. The same refusal for a wrong name and
+  a wrong code; a code is only used up when the new password is accepted.
+
+One check decides every sign-in (`src/accounts.mjs`), for the game, the admin dashboard and these pages; wrong tries
+count per account name in one counter for all three (`limits.loginFailuresPerAccount`), and per address on the pages
+(`account.loginPerIpPerMinute`, and `account.requestsPerMinute` for every request).
+
+The session is a random token in a cookie that is `HttpOnly`, `SameSite=Strict`, `Path=/`, without a `Domain`, and
+over TLS `Secure` under the name `__Host-mm_account` (no other name under the same domain can set it). The database
+keeps its SHA-256 only (`web_sessions`), so a restart signs nobody out, and a cookie's token is never a game session
+token. Every form carries a CSRF token; a POST whose `Origin` or `Sec-Fetch-Site` says it came from elsewhere is
+refused. Recovery codes are kept as hashes (`recovery_codes`). `game_session_info` keeps when and from where each game
+session was opened, for the list. All three tables are new ones.
+
 ## Public pages and API
 
 `web.enabled: true` starts a read-only HTTP listener on `web.host:web.port` (127.0.0.1:4320):
@@ -352,7 +382,7 @@ Newline-delimited JSON on the TCP port; every message has `t`. Requests: `hello`
 `leaderboard`, `maps`, `weekly`, `queue`, `match_found`, `match_accepted`, `match_cancelled`, `match_start`,
 `match_resumed`, `connect`, `punch`, `relay`, `rooms`, `room`, `chat`, `friends`, `friend_request`, `presence`, `dm`,
 `dm_history`, `party`, `party_invite`, `party_invite_closed`, `party_chat`, `history`, `replay_chunk`,
-`replay_stored`, `result_recorded`, `room_kicked`, `banned`, `kicked`, `muted`, `unmuted`, `broadcast`, `report_filed`, `mod_report`,
+`replay_stored`, `result_recorded`, `room_kicked`, `banned`, `kicked`, `signed_out`, `muted`, `unmuted`, `broadcast`, `report_filed`, `mod_report`,
 `mod_done`, `mod_reports`, `mod_bans`, `mod_mutes`, `mod_audit`, `mod_lookup`, `tournaments`, `tournament`,
 `tournament_chat`, `tournament_disputed`, `seasons`, `season`, `season_records`, `error`.
 
