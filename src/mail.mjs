@@ -17,12 +17,12 @@ const LOCAL = new Set(["localhost", "127.0.0.1", "::1"]);
 
 export class Mailer {
   // from: the sender's address; name: the name shown with it. tlsOptions: for tests (a certificate of their own).
-  constructor({ host, port = 587, security = "starttls", user = "", password = "", from, name = "", timeoutMs = 15_000, tlsOptions = {} }) {
+  constructor({ host, port = 587, security = "starttls", user = "", password = "", from, name = "", timeoutMs = 15_000, deadlineMs = 60_000, tlsOptions = {} }) {
     if (!["tls", "starttls", "none"].includes(security)) throw new Error('mail security is "tls", "starttls" or "none"');
     if (security === "none" && !LOCAL.has(host)) throw new Error('mail security "none" is for a mail service on this machine only');
     if (security === "none" && user) throw new Error("no mail password is sent without encryption");
     if (!normalEmail(from)) throw new Error("mail from is an email address");
-    Object.assign(this, { host, port, security, user, password, from, name: String(name).replace(/[^A-Za-z0-9 ._-]/g, ""), timeoutMs, tlsOptions });
+    Object.assign(this, { host, port, security, user, password, from, name: String(name).replace(/[^A-Za-z0-9 ._-]/g, ""), timeoutMs, deadlineMs, tlsOptions });
   }
 
   // The message as it goes over the wire: our own headers only, the text as UTF-8.
@@ -42,7 +42,13 @@ export class Mailer {
     let socket = this.security === "tls"
       ? tls.connect({ host: this.host, port: this.port, servername: net.isIP(this.host) ? undefined : this.host, ...this.tlsOptions })
       : net.connect({ host: this.host, port: this.port });
+    const raw = socket;
     let talk = dialogue(socket, this.timeoutMs);
+    // timeoutMs is for one silence; deadlineMs for the whole message, however slowly the service keeps talking
+    const deadline = setTimeout(() => {
+      socket.destroy(new Error("the mail service took too long"));
+      raw.destroy();
+    }, this.deadlineMs);
     try {
       await talk.expect(220);
       let hello = await talk.ask("EHLO localhost", 250);
@@ -62,8 +68,10 @@ export class Mailer {
       await talk.ask(this.compose({ to: rcpt, subject, text }).slice(0, -2), 250);
       talk.say("QUIT");
     } finally {
+      clearTimeout(deadline);
       talk.end();
       socket.destroy();
+      raw.destroy();
     }
   }
 }
@@ -73,10 +81,19 @@ function dialogue(socket, timeoutMs) {
   let buffer = "";
   let waiting = null;
   let failed = null;
+  let handshake = null;  // the one waiting for TLS to stand
+  let secure = false;    // it stands (the handshake is over; getProtocol() answers before that)
+  socket.once("secureConnect", () => {
+    secure = true;
+    handshake?.();
+    handshake = null;
+  });
   const fail = (error) => {
     failed ??= error;
     waiting?.reject(failed);
     waiting = null;
+    handshake?.(failed);
+    handshake = null;
   };
   const feed = () => {
     const lines = buffer.split("\r\n");
@@ -114,10 +131,16 @@ function dialogue(socket, timeoutMs) {
       socket.write(`${line}\r\n`);
       return expect(code);
     },
+    // TLS stands and the service's certificate was accepted; a silence, an error or a close ends the wait too
     secured: () => new Promise((resolve, reject) => {
-      if (socket.authorized !== undefined && !socket.connecting && socket.getProtocol?.()) return resolve();
-      socket.once("secureConnect", resolve);
-      socket.once("error", reject);
+      const done = (error) => {
+        if (error) reject(error);
+        else if (socket.authorized) resolve();
+        else reject(new Error("the mail service's certificate was not accepted"));
+      };
+      if (failed) return reject(failed);
+      if (secure) return done();
+      handshake = done;
     }),
     end: () => {
       socket.off("data", onData).off("error", onError).off("close", onClose);

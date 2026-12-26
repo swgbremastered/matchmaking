@@ -116,10 +116,14 @@ export class Accounts {
 
   // The second step with something typed: a code from the authenticator app, or a recovery code. Returns which it
   // was. Each authenticator code and each recovery code is taken once.
-  secondStep(playerId, code) {
+  // recovery false: a recovery code is not taken (it already stood for the password in this sign-in: one sheet of
+  // codes is never the whole of an account with two-step sign-in).
+  secondStep(playerId, code, { recovery = true } = {}) {
     this.checkStepLock(playerId);
     const typed = String(code ?? "");
     let how = null;
+    if (!recovery && !/^\d{6}$/.test(digits(typed)) && normalCode(typed))
+      throw new AuthError("need_other_step", "a recovery code already stood for the password: now use the authenticator app or a passkey");
     if (/^\d{6}$/.test(digits(typed))) {
       const row = this.db.totp(playerId);
       if (row?.confirmedAt && this.key) {
@@ -183,6 +187,7 @@ export class Accounts {
   // A new password ends every other sign-in (the caller opens a new session for the browser that asked).
   changePassword(playerId, password) {
     this.store.setPassword(playerId, password);
+    this.db.dropMailTokens(playerId, "reset");  // a link asked for under the old password is over
     this.signOutEverywhere(playerId, { reason: "the account's password was changed" });
     this.log?.event("info", "password_changed", { player: this.store.player(playerId)?.name });
   }
@@ -235,6 +240,9 @@ export class Accounts {
   // database (src/account-data.mjs). { name, held } or null.
   deleteAccount(playerId) {
     if (!this.store.player(playerId)) return null;
+    // An admin is made and unmade at the server, and so is its end: a name listed in the settings would make whoever
+    // registers it next an admin.
+    if (this.store.mod.role(playerId) === "admin") throw new AuthError("is_admin", "an admin account is not deleted here: ask the server's operator to take the role away first");
     this.mm?.partyLeave(playerId);
     this.signOutEverywhere(playerId, { reason: "the account was deleted" });
     this.mm?.presence.delete(playerId);
@@ -245,6 +253,7 @@ export class Accounts {
       this.failures.clear(nameKey(done.name));
       this.store.mod.audit({ actor: "player", action: "account_deleted", targetId: playerId, target: "Deleted player", detail: { held: done.held }, now: this.now() });
       this.log?.event("info", "account_deleted", { id: playerId, held: done.held });
+      this.mm?.forgetPlayer(playerId, done.stone);
       this.mm?.refreshPresence();
     }
     return done;
@@ -289,6 +298,7 @@ export class Accounts {
 
   finishRecovery(playerId, record) {
     this.store.setPasswordRecord(playerId, record);
+    this.db.dropMailTokens(playerId, "reset");
     this.signOutEverywhere(playerId, { reason: "the account's password was changed" });
     this.log?.event("info", "password_recovered", { player: this.store.player(playerId)?.name });
   }

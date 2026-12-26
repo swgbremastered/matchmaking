@@ -47,7 +47,8 @@ test("browser sign-in: off without the account pages; the code, the confirm scre
   const shown = await b.post("/link", { code: asked.code.toLowerCase().replace("-", "") }, "/link");
   assert.equal(shown.status, 200);
   assert.match(shown.text, /A game is waiting to be signed in as <b>mmtest_ba<\/b>/);
-  assert.match(shown.text, /127\.0\.0\.1 \(the same address as this browser\)/);
+  assert.match(shown.text, /<th>From<\/th><td>the same network address as this browser<\/td>/);
+  assert.ok(!shown.text.includes("127.0.0.1"));  // whoever types a code is not told where the game is
   assert.match(shown.text, /0\.3\.0\+test/);
   assert.match(shown.text, /Only go on if you pressed "Sign in with browser" in your own game just now/);
   assert.match((await c.refused({ t: "profile" })).message, /log in first/);
@@ -87,6 +88,14 @@ test("browser sign-in: wrong, expired, replaced, taken-back and orphaned codes a
   const b = t.browser();
   await b.signIn("mmtest_bb");
   const csrf = (await b.get("/link")).text.match(/name="csrf" value="([^"]+)"/)[1];
+  // signing a game in is for someone who signed in here a moment ago: later the password is asked for again
+  const again = async () => {
+    t.web.loginLimit.clear("127.0.0.1");
+    assert.equal((await b.raw("POST", "/link", { csrf, code: "ABCD-EFGH" })).location, "/confirm?next=%2Flink");
+    assert.equal((await b.raw("POST", "/link/confirm", { csrf, code: "ABCD-EFGH" })).location, "/confirm?next=%2Flink");
+    assert.equal((await b.get("/link")).location, "/confirm?next=%2Flink");
+    assert.equal((await b.raw("POST", "/confirm", { csrf, password: PW, next: "/link" })).location, "/link");
+  };
   const dead = async (code) => {
     t.web.loginLimit.clear("127.0.0.1");
     const typed = await b.raw("POST", "/link", { csrf, code });
@@ -108,6 +117,7 @@ test("browser sign-in: wrong, expired, replaced, taken-back and orphaned codes a
   assert.equal(await dead(c.asked.code), never);
   // asked again: the older code is over, the newer one waits
   t.clock.advance(16 * 60_000);
+  await again();
   const first = (await c.ask({ t: "browser_login" }, "browser_login")).code;
   const second = (await c.ask({ t: "browser_login" }, "browser_login")).code;
   assert.notEqual(first, second);
@@ -124,6 +134,7 @@ test("browser sign-in: wrong, expired, replaced, taken-back and orphaned codes a
   assert.equal(await dead(third), never);
   // the connection is gone
   t.clock.advance(16 * 60_000);
+  await again();
   const gone = await waitingGame(t.mm.port);
   gone.close();
   await gone.closed;
@@ -139,6 +150,7 @@ test("browser sign-in: wrong, expired, replaced, taken-back and orphaned codes a
   assert.equal((await b.raw("POST", "/link/confirm", { csrf, code: live.asked.code })).status, 429);
   assert.match((await live.refused({ t: "profile" })).message, /log in first/);
   t.clock.advance(15 * 60_000 + 1);
+  await again();
   // (the waiting code ran out with the clock; a new one works again)
   const fresh = (await live.ask({ t: "browser_login" }, "browser_login")).code;
   t.web.loginLimit.clear("127.0.0.1");

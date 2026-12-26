@@ -9,6 +9,15 @@ export const ROLES = Object.freeze(["player", "moderator", "admin"]);
 export const roleRank = (role) => Math.max(0, ROLES.indexOf(role));
 export const MUTE_SCOPES = Object.freeze(["chat", "dm", "all"]);
 
+// (one unreadable row must not take the whole list with it)
+function readJson(text) {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return { unreadable: true };
+  }
+}
+
 export class ModerationStore {
   constructor(db) {
     this.db = db;
@@ -184,7 +193,7 @@ export class ModerationStore {
   auditLog({ limit = 100, before = null } = {}) {
     return this.db.prepare(`SELECT id, at, actor, action, target, detail FROM audit_log
       WHERE (? IS NULL OR id < ?) ORDER BY id DESC LIMIT ?`).all(before, before, limit)
-      .map((r) => ({ ...r, detail: r.detail ? JSON.parse(r.detail) : null }));
+      .map((r) => ({ ...r, detail: r.detail ? readJson(r.detail) : null }));
   }
 }
 

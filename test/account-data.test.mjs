@@ -245,7 +245,7 @@ function everything(db) {
   return out;
 }
 
-test("deleting an account: nothing personal stays in the database; games stay for the others; the name is reserved for 90 days", async () => {
+test("deleting an account: its own data and its name in the records go; games stay for the others; what others wrote about others stays", async () => {
   const t = await mailSetup();
   const gone = await user(t.mm.port, "mmtest_Zaphod");
   const stays = await user(t.mm.port, "mmtest_ha");
@@ -267,7 +267,8 @@ test("deleting an account: nothing personal stays in the database; games stay fo
   t.store.addDirectMessage(id, sid, "hello from Zaphod");
   t.store.addDirectMessage(sid, id, "hello mmtest_Zaphod");
   t.store.createMatch({ id: "m-z-1", kind: "ranked", queueId: "1v1", pool: "solo", mapId: "test", ranked: true, players: [{ playerId: id, slot: 1, team: 1 }, { playerId: sid, slot: 2, team: 2 }] });
-  t.store.recordResult("m-z-1", { winnerSlots: [1], detail: { reports: { mmtest_Zaphod: "win", mmtest_ha: "loss" } } });
+  const detail = { reports: { 1: { winners: [1], resigned: null, places: null }, 2: { winners: [1], resigned: null, places: null } }, timedOut: false, winners: [1] };
+  t.store.recordResult("m-z-1", { winnerSlots: [1], detail });
   db.prepare("INSERT INTO replays (match_id, uploader_id, size, data, at) VALUES ('m-z-1', ?, 3, x'010203', ?)").run(id, now);
   t.store.mod.addReport({ reporterId: sid, targetId: id, reason: "mmtest_Zaphod left early", now });
   t.store.mod.addReport({ reporterId: id, targetId: sid, reason: "reported by mmtest_zaphod: spam", now });
@@ -277,6 +278,9 @@ test("deleting an account: nothing personal stays in the database; games stay fo
   t.store.mod.audit({ actor: "mmtest_ha", action: "mute", targetId: id, target: "mmtest_Zaphod", detail: { reason: "spam", ip: ADDRESS }, now });
   t.store.mod.audit({ actorId: id, actor: "mmtest_Zaphod", action: "note", targetId: sid, target: "mmtest_ha", detail: { text: "by MMTEST_ZAPHOD" }, now });
   db.prepare("INSERT INTO player_roles (player_id, role, set_at, set_by) VALUES (?, 'moderator', ?, 'mmtest_Zaphod')").run(sid, now);
+  // what other people wrote about other accounts or about an address: theirs, and not searched
+  const theirs = t.store.mod.addBan({ ip: "198.51.100.7", reason: "the address mmtest_Zaphod played from", by: "operator", now });
+  t.store.mod.audit({ actor: "operator", action: "note", targetId: sid, target: "mmtest_ha", detail: { text: "smurf of mmtest_Zaphod?" }, now });
   db.prepare("INSERT INTO season_records (season, player_id, pool, rating, peak, wins, losses, rank) VALUES ('2026-4', ?, 'solo', 1016, 1016, 1, 0, 1)").run(id);
   db.prepare(`INSERT INTO tournaments (id, name, format, status, created_by, created_at, registration_ends_at, max_players, maps, no_show_ms)
     VALUES ('t-open', 'mmtest_Zaphod cup', 'single', 'registration', 'mmtest_Zaphod', ?, ?, 8, '[]', 1), ('t-run', 'Winter cup', 'single', 'running', 'mmtest_ha', ?, ?, 8, '[]', 1)`).run(now, now, now, now);
@@ -312,8 +316,11 @@ test("deleting an account: nothing personal stays in the database; games stay fo
   await t.settle();
   assert.deepEqual(t.sent.map((m) => [m.to, m.subject]), [["zaphod@example.net", "Your SWGB Remastered account was deleted"]]);
   // nothing in the database says the name, the address or the email address any more, in any column of any table
+  // Nothing of the account's own says the name, the address or the email address any more, in any column of any
+  // table. What is left are the two things other people wrote about someone or something else.
   const left = everything(db).filter(([, v]) => name.test(v) || v.includes(ADDRESS) || /zaphod/i.test(v));
-  assert.deepEqual(left, []);
+  assert.deepEqual(left, [["bans.reason", "the address mmtest_Zaphod played from"], ["audit_log.detail", '{"text":"smurf of mmtest_Zaphod?"}']]);
+  assert.equal(db.prepare("SELECT ip FROM bans WHERE id = ?").get(theirs).ip, "198.51.100.7");
   for (const table of ["ratings", "sessions", "game_session_info", "web_sessions", "recovery_codes", "totp", "passkeys", "passkey_users", "emails", "mail_tokens", "mutes", "season_records", "bans", "player_addresses"])
     assert.equal(db.prepare(`SELECT COUNT(*) AS n FROM ${table} WHERE player_id = ?`).get(id).n, 0, table);
   assert.equal(db.prepare("SELECT COUNT(*) AS n FROM friends WHERE player_id = ? OR friend_id = ?").get(id, id).n, 0);
@@ -326,13 +333,13 @@ test("deleting an account: nothing personal stays in the database; games stay fo
   const history = (await stays.ask({ t: "history" }, "history")).matches;
   assert.deepEqual(history[0].players.map((p) => p.name), [`Deleted player ${id}`, "mmtest_ha"]);
   assert.equal(db.prepare("SELECT reason FROM reports WHERE reporter_id = ?").get(id).reason, "reported by Deleted player: spam");
-  assert.deepEqual(db.prepare("SELECT actor, target, detail FROM audit_log WHERE action IN ('mute', 'note') ORDER BY id").all().map((r) => ({ ...r })), [
+  assert.deepEqual(db.prepare("SELECT actor, target, detail FROM audit_log WHERE action IN ('mute', 'note') AND actor <> 'operator' ORDER BY id").all().map((r) => ({ ...r })), [
     { actor: "mmtest_ha", target: "Deleted player", detail: '{"reason":"spam","ip":"(removed)"}' },
     { actor: "Deleted player", target: "mmtest_ha", detail: '{"text":"by Deleted player"}' }]);
   assert.equal(db.prepare("SELECT by_name FROM mutes WHERE player_id = ?").get(sid).by_name, "Deleted player");
   assert.equal(db.prepare("SELECT set_by FROM player_roles WHERE player_id = ?").get(sid).set_by, "Deleted player");
   assert.equal(db.prepare("SELECT name, created_by FROM tournaments WHERE id = 't-open'").get().created_by, "Deleted player");
-  assert.equal(db.prepare("SELECT detail FROM matches WHERE id = 'm-z-1'").get().detail.includes("Deleted player"), true);
+  assert.equal(db.prepare("SELECT detail FROM matches WHERE id = 'm-z-1'").get().detail, JSON.stringify(detail));  // the others' record of the match, as it was
   // the account is nobody now: no log-in (the same words as for any wrong name), no profile, no friend, no reset link
   const c = new Client(t.mm.port);
   await c.open();
@@ -356,7 +363,7 @@ test("deleting an account: 90 days later the name is free; a banned player's nam
   const banned = await user(t.mm.port, "mmtest_ib");
   const bid = banned.auth.player.id;
   const db = t.store.db;
-  assert.deepEqual(t.mm.accounts.deleteAccount(gone.auth.player.id), { name: "mmtest_ia", held: false });
+  assert.deepEqual(t.mm.accounts.deleteAccount(gone.auth.player.id), { name: "mmtest_ia", stone: `Deleted player ${gone.auth.player.id}`, held: false });
   assert.equal(t.mm.accounts.deleteAccount(gone.auth.player.id), null);  // once
   assert.equal(t.store.data.nameReserved("MMTEST_IA", Date.now()), true);
   assert.equal(t.store.data.nameReserved("mmtest_ia", Date.now() + 90 * DAY + 1), false);
@@ -373,35 +380,66 @@ test("deleting an account: 90 days later the name is free; a banned player's nam
   t.store.mod.addBan({ playerId: bid, reason: "griefing", endsAt: t.clock.now() + 7 * DAY, by: "test", now: t.clock.now() });
   const b = t.browser();
   await b.signIn("mmtest_ib");
-  assert.match((await b.get("/delete")).text, /This account is banned\.<\/b> Its name and last network address are kept until the ban ends/);
+  assert.match((await b.get("/delete")).text, /This account is banned\.<\/b> Its name stays reserved and its last network address is kept until the ban ends/);
   assert.equal((await b.post("/delete", { name: "mmtest_ib" }, "/delete")).location, "/login?done=deleted");
+  // the name is gone from the account at once (kept only as a hash); the ban and the address stay
   const row = () => ({ ...db.prepare("SELECT name, deleted_at IS NOT NULL AS deleted FROM players WHERE id = ?").get(bid) });
-  assert.deepEqual(row(), { name: "mmtest_ib", deleted: 1 });
+  assert.deepEqual(row(), { name: `Deleted player ${bid}`, deleted: 1 });
+  assert.deepEqual(everything(db).filter(([, v]) => /mmtest_ib/i.test(v)), []);
   assert.equal(db.prepare("SELECT ip FROM player_addresses WHERE player_id = ?").get(bid).ip, "127.0.0.1");
   assert.equal(db.prepare("SELECT COUNT(*) AS n FROM bans WHERE player_id = ?").get(bid).n, 1);
   assert.equal(db.prepare("SELECT COUNT(*) AS n FROM ratings WHERE player_id = ?").get(bid).n, 0);  // the rest went
-  // no way around the ban: not the old account, not the old name, not a new account from that address
+  assert.deepEqual({ ...db.prepare("SELECT until, held_for FROM reserved_names").get() }, { until: Number.MAX_SAFE_INTEGER, held_for: bid });
+  // no way around the ban: not the old account, not the old name, not a new account from that address. The
+  // newcomer at that address is not told someone else's ban or its reason.
   const c = new Client(t.mm.port);
   await c.open();
   assert.deepEqual(await c.refused({ t: "login", name: "mmtest_ib", password: PW }), { t: "error", re: "login", message: "wrong name or password" });
-  assert.match((await c.refused({ t: "register", name: "mmtest_ib", password: PW })).message, /you are banned/);
-  const refused = await c.refused({ t: "register", name: "mmtest_ic", password: PW });
-  assert.match(refused.message, /you are banned .*griefing/);
+  for (const name of ["mmtest_ib", "mmtest_ic"])
+    assert.deepEqual(await c.refused({ t: "register", name, password: PW }), { t: "error", re: "register", message: "new accounts cannot be made from this network address for now", blocked: true });
   assert.equal(t.store.playerByName("mmtest_ic"), null);
-  // the sweep leaves it alone while the ban runs, and finishes the deletion when it has ended
+  assert.throws(() => t.store.register("mmtest_ib", PW), /that name is taken/);  // (from any other address)
+  // the sweep leaves it alone while the ban runs, however long that is
   t.mm.sweep();
-  assert.deepEqual(row(), { name: "mmtest_ib", deleted: 1 });
-  t.clock.advance(7 * DAY + 1);
+  t.clock.advance(6 * DAY);
+  t.mm.sweep();
+  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM bans WHERE player_id = ?").get(bid).n, 1);
+  // staff still see the ban and can lift it, by the old name or the stone's
+  const { OPERATOR } = await import("../src/moderation.mjs");
+  assert.deepEqual(t.store.mod.activeBans(t.clock.now()).map((x) => x.name), [`Deleted player ${bid}`]);
+  assert.throws(() => t.mm.moderation.unban(OPERATOR, { name: "mmtest_nobody" }), /no such player/);
+  assert.deepEqual(t.store.data.held("MMTEST_IB"), { id: bid, name: `Deleted player ${bid}` });
+  assert.deepEqual(t.store.data.held(`Deleted player ${bid}`), { id: bid, name: `Deleted player ${bid}` });
+  assert.equal(t.store.data.held(`Deleted player ${gone.auth.player.id}`), null);
+  assert.equal(t.mm.moderation.unban(OPERATOR, { name: "mmtest_ib" }).lifted, 1);
+  // the ban has ended (lifted, or run out): the next sweep removes the ban's rows and the address, and the name's
+  // 90 days begin
   t.mm.sweep();
   assert.deepEqual(row(), { name: `Deleted player ${bid}`, deleted: 1 });
   assert.equal(db.prepare("SELECT COUNT(*) AS n FROM player_addresses WHERE player_id = ?").get(bid).n, 0);
   assert.equal(db.prepare("SELECT COUNT(*) AS n FROM bans WHERE player_id = ?").get(bid).n, 0);
-  assert.deepEqual(everything(db).filter(([, v]) => /mmtest_ib/i.test(v)), []);
+  assert.equal(db.prepare("SELECT held_for FROM reserved_names").get().held_for, null);
+  assert.equal(t.store.data.held("mmtest_ib"), null);
   c.send({ t: "register", name: "mmtest_ic", password: PW });
   assert.equal((await c.next("auth")).player.name, "mmtest_ic");
   const late = new Client(t.mm.port);
   await late.open();
   assert.match((await late.refused({ t: "register", name: "mmtest_ib", password: PW })).message, /that name is taken/);  // reserved from now, for 90 days
+  // a permanent ban holds the name for good, but the address for 90 days only: addresses change hands
+  const forever = await user(t.mm.port, "mmtest_id");
+  t.store.mod.addBan({ playerId: forever.auth.player.id, reason: "cheating", endsAt: null, by: "test", now: t.clock.now() });
+  assert.equal(t.mm.accounts.deleteAccount(forever.auth.player.id).held, true);
+  assert.match((await late.refused({ t: "register", name: "mmtest_ie", password: PW })).message, /new accounts cannot be made/);
+  t.clock.advance(91 * DAY);
+  t.mm.sweep();
+  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM player_addresses WHERE player_id = ?").get(forever.auth.player.id).n, 0);
+  assert.equal(t.store.data.nameReserved("mmtest_id", t.clock.now()), true);
+  // an admin is not deleted from the page: the role is the operator's to take away first
+  const boss = await user(t.mm.port, "mmtest_if");
+  t.store.mod.setRole(boss.auth.player.id, "admin", "test");
+  assert.throws(() => t.mm.accounts.deleteAccount(boss.auth.player.id), /an admin account is not deleted here/);
+  assert.equal(t.store.playerByName("mmtest_if").id, boss.auth.player.id);
+  boss.close();
   c.close(), late.close();
   await t.stop();
 });
@@ -433,7 +471,7 @@ test("the privacy page is open to everyone and says it is a draft until it has b
     old.close();
     const store = new Store(file);
     assert.equal(store.playerByName("mmtest_old").name, "mmtest_old");
-    assert.deepEqual(store.data.delete(store.playerByName("mmtest_old").id, Date.now()), { name: "mmtest_old", held: false });
+    assert.deepEqual(store.data.delete(store.playerByName("mmtest_old").id, Date.now()), { name: "mmtest_old", stone: "Deleted player 1", held: false });
     assert.equal(store.playerByName("mmtest_old"), null);
     store.close();
     new Store(file).close();  // and opens again

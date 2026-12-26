@@ -59,6 +59,7 @@
   },
   "moderation": {
     "admins": [],
+    "staffTwoStep": false,
     "reportsPerHour": 5,
     "reportMax": 300,
     "reasonMax": 300,

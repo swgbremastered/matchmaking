@@ -98,6 +98,17 @@ test("mail: a message is handed over whole, to one recipient, with our own heade
   const refused = new Mailer({ host: "127.0.0.1", port: strict.port, security: "none", from: "accounts@example.com" });
   await assert.rejects(refused.send({ to: "player@example.net", subject: "x", text: "x" }), (error) => /refused \(550\)/.test(error.message) && !error.message.includes("someone@"));
   await strict.stop();
+  // a service that keeps talking, a byte at a time, never lets a silence run out: the whole message has its own time
+  const drip = net.createServer((socket) => {
+    const timer = setInterval(() => socket.write("2"), 40);
+    socket.on("close", () => clearInterval(timer)).on("error", () => {});
+  });
+  await new Promise((resolve) => drip.listen(0, "127.0.0.1", resolve));
+  const slow = new Mailer({ host: "127.0.0.1", port: drip.address().port, security: "none", from: "a@example.com", timeoutMs: 200, deadlineMs: 400 });
+  const began = Date.now();
+  await assert.rejects(slow.send({ to: "p@example.net", subject: "x", text: "x" }), /took too long|closed|mail/);
+  assert.ok(Date.now() - began < 2000);
+  await new Promise((resolve) => drip.close(resolve));
   // nobody there
   await assert.rejects(new Mailer({ host: "127.0.0.1", port: strict.port, security: "none", from: "a@example.com", timeoutMs: 500 }).send({ to: "p@example.net", subject: "x", text: "x" }), /mail|closed/);
 });

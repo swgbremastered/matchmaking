@@ -249,6 +249,16 @@ allow the service to send for it (SPF and DKIM records, as the mail service's ow
 an address on the account pages' Email page and see whether the confirmation arrives; a failure is in the log as
 `mail_failed`.
 
+Mail needs the pages at an `https` address: the links carry secrets, and the server refuses to start with a mail
+service and a plain `http` origin (other than this machine's own). A link's secret is part of the address that is
+opened, so it is in the reverse proxy's access log: keep that log short-lived, or leave the query string out of it for
+`/reset` and `/email/confirm`. A reset link works once and for 30 minutes.
+
+**Behind the proxy** set `"trustProxy": true` in `account`. Without it every visitor looks like the proxy itself, and
+the limits per network address count them all as one (ten sign-in tries a minute for everyone together). The server
+warns at start (`account_proxy`) when the origin is https and `trustProxy` is off. Cookies are `Secure` and bound to
+the host whenever the origin is https.
+
 **The privacy page** (`/privacy`) is a draft: it says so on the page. Set `"operator"` (who runs the service) and
 `"contact"` (where privacy questions go), read the page, have someone who knows the law read it if you can, and then
 set `"privacyDraft": false`. `"backupDays"` is the number of days the page names for backups; keep it equal to what

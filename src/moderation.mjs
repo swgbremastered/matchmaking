@@ -10,6 +10,7 @@ import { MUTE_SCOPES, ROLES, describeUntil, roleRank } from "./moderation-store.
 
 export const MODERATION_DEFAULTS = Object.freeze({
   admins: [],
+  staffTwoStep: false,
   reportsPerHour: 5,
   reportMax: 300,
   reasonMax: 300,
@@ -44,6 +45,15 @@ export class Moderation {
   actorFor(player) {
     const role = this.db.role(player.id);
     return { id: player.id, name: player.name, role, rank: roleRank(role) };
+  }
+
+  // The same for a request that came from the game. With config.staffTwoStep, staff powers are only for an account
+  // with two-step sign-in (the game then signed in through the browser): a stolen password alone is no moderator.
+  gameActorFor(player) {
+    const actor = this.actorFor(player);
+    if (this.config.staffTwoStep && actor.rank >= roleRank("moderator") && !this.mm.accounts.protection(player.id).any)
+      throw new Error("staff powers need two-step sign-in: add it on the account pages, then sign the game in with the browser");
+    return actor;
   }
 
   need(actor, role) {
@@ -86,8 +96,9 @@ export class Moderation {
   // A new account: not from a banned address, nor from the last address of a banned player who deleted the account.
   checkRegister(ip) {
     this.checkAddress(ip);
+    // (the ban is someone else's: its reason is not for the next person at this address to read)
     const ban = ip ? this.db.heldBan(ip, this.now()) : null;
-    if (ban) throw banRefusal(ban);
+    if (ban) throw refusal("new accounts cannot be made from this network address for now", { blocked: true });
   }
 
   // An address ban keeps out every account from that address but the staff's (who may share it).
@@ -137,7 +148,8 @@ export class Moderation {
 
   unban(actor, { name }) {
     this.need(actor, "moderator");
-    const target = this.target(actor, name);
+    // (a deleted account that a ban still holds is found by its old name or as "Deleted player N")
+    const target = this.store.playerByName(name) ? this.target(actor, name) : this.store.data.held(name) ?? this.target(actor, name);
     const lifted = this.db.liftBans(target.id, actor.name, this.now());
     if (!lifted) throw new Error(`${target.name} is not banned`);
     this.audit(actor, "unban", target, { lifted });
@@ -258,7 +270,7 @@ export class Moderation {
       mm.send(conn, { t: "report_filed", ...this.fileReport(player, m) });
       return true;
     }
-    const actor = this.actorFor(player);
+    const actor = this.gameActorFor(player);
     this.need(actor, "moderator");
     const done = (action, result) => mm.send(conn, { t: "mod_done", action, ...result });
     switch (m.t) {

@@ -188,22 +188,36 @@ test("a lost password on an account with two-step sign-in: one recovery code is 
   assert.equal(t.store.verifyPassword("mmtest_tg", PW), id);
   assert.equal(game.socket.destroyed, false);
   assert.equal(b.jar.has("mm_account"), false);
-  // the same recovery code cannot be both steps
+  // a recovery code cannot be both steps: not the same one, and not another one (the sheet of codes alone is never
+  // the whole account). A refused code is not used up, and is no wrong try.
+  assert.match((await b.get("/login/step")).text, /Code from your authenticator app \(not another recovery code\)/);
   assert.equal((await b.post("/login/step", { code: codes[0] })).status, 401);
+  const second = await b.post("/login/step", { code: codes[1] });
+  assert.equal(second.status, 401);
+  assert.match(second.text, /A recovery code already stood for the password: now use the authenticator app or a passkey\./);
+  assert.equal(t.store.acct.recoveryCodesLeft(id), 9);
   assert.equal(t.store.verifyPassword("mmtest_tg", PW), id);
-  // the app's code (or another recovery code) finishes it
+  assert.equal(b.jar.has("mm_account"), false);
+  // the app's code finishes it
   const done = await b.post("/login/step", { code: app.code() });
   assert.equal(done.location, "/?done=recovered");
   assert.equal(t.store.verifyPassword("mmtest_tg", NEW), id);
   assert.throws(() => t.store.verifyPassword("mmtest_tg", PW));
   assert.equal((await game.next("signed_out")).t, "signed_out");
   assert.deepEqual(t.mm.accounts.protection(id), { totp: true, passkeys: 0, any: true });  // two-step sign-in stays on
-  // lost both: two different recovery codes
-  const lost = t.browser();
-  await lost.post("/recover", { name: "mmtest_tg", code: codes[1], password: PW, again: PW });
-  assert.equal((await lost.post("/login/step", { code: codes[2] })).location, "/?done=recovered");
-  assert.equal(t.store.verifyPassword("mmtest_tg", PW), id);
-  assert.equal(t.store.acct.recoveryCodesLeft(id), 7);
+  // signing in with the password, a recovery code is still a second step (one code, one factor)
+  const other = t.browser();
+  await other.signIn("mmtest_tg", NEW);
+  assert.equal((await other.post("/login/step", { code: codes[1] })).location, "/");
+  assert.equal(t.store.acct.recoveryCodesLeft(id), 8);
+  // a sign-in that waits between its steps is over when the password changes meanwhile
+  const stale = t.browser();
+  await stale.signIn("mmtest_tg", NEW);
+  assert.equal((await stale.get("/login/step")).status, 200);
+  t.mm.accounts.changePassword(id, PW);
+  assert.equal((await stale.get("/login/step")).location, "/login");
+  assert.equal((await stale.post("/login/step", { code: app.code() })).location, "/login");
+  assert.equal(stale.jar.has("mm_account"), false);
   await t.stop();
 });
 

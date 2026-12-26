@@ -1,10 +1,11 @@
 // What the service holds about one account, as a download, and the account's deletion.
 //
 // Deleting removes everything personal. Finished matches stay for the other players, so the row in `players` stays
-// too, as a stone in place of the person: the name becomes "Deleted player N", the password is gone, nothing else is
-// left with it. The name is reserved for 90 days (kept as a hash) so that nobody poses as its former owner straight
-// away. A banned player's name and last address are kept until the ban ends ("held"), so that deleting is no way
-// around a ban; finishDeletions() completes those when their time comes.
+// too, as a stone in place of the person: the name becomes "Deleted player N" at once, the password is gone, nothing
+// else is left with it. The name is reserved for 90 days, kept only as a hash, so that nobody poses as its former
+// owner straight away. A banned player is "held": the name's hash stays reserved and the last network address stays
+// until the ban ends, so that deleting is no way around a ban; finishDeletions() completes those when their time
+// comes. (The address stays for 90 days at most: addresses change hands.)
 import { randomBytes } from "node:crypto";
 import { sha256 } from "./account-store.mjs";
 
@@ -12,11 +13,18 @@ export const DELETED = "Deleted player";
 export const RESERVE_MS = 90 * 86_400_000;
 const nameHash = (name) => sha256(`name:${String(name).toLowerCase()}`);
 const ACTIVE = "lifted_at IS NULL AND (ends_at IS NULL OR ends_at > ?)";
+const HELD = Number.MAX_SAFE_INTEGER;  // reserved_names.until while a ban holds the name
+// Names the service itself acts under in the records (who banned, who set a role): a player who took one of these
+// as an account name does not rewrite the service's own records by deleting the account.
+const SERVICE_NAMES = new Set(["operator", "config", "player", "server"]);
+const stone = (id) => `${DELETED} ${id}`;
 
 export class AccountData {
   constructor(db) {
     this.db = db;
-    db.exec("CREATE TABLE IF NOT EXISTS reserved_names (name_hash TEXT PRIMARY KEY, until INTEGER NOT NULL)");
+    // held_for: the deleted account a ban keeps this name for (until then `until` is far away)
+    db.exec("CREATE TABLE IF NOT EXISTS reserved_names (name_hash TEXT PRIMARY KEY, until INTEGER NOT NULL, held_for INTEGER)");
+    if (!db.prepare("PRAGMA table_info(reserved_names)").all().some((c) => c.name === "held_for")) db.exec("ALTER TABLE reserved_names ADD COLUMN held_for INTEGER");
     // players.deleted_at: when the account was deleted (a column added to older databases)
     if (!db.prepare("PRAGMA table_info(players)").all().some((c) => c.name === "deleted_at")) db.exec("ALTER TABLE players ADD COLUMN deleted_at INTEGER");
   }
@@ -39,6 +47,16 @@ export class AccountData {
     return this.finishDeletions(now);
   }
 
+  // A deleted account that a ban still holds, found by the name it had or by its stone's name: { id, name } (the
+  // stone's name) or null. For staff who lift such a ban.
+  held(name) {
+    const numbered = new RegExp(`^${DELETED} (\\d+)$`, "i").exec(String(name).trim());
+    const row = numbered
+      ? this.db.prepare("SELECT held_for AS id FROM reserved_names WHERE held_for = ?").get(Number(numbered[1]))
+      : this.db.prepare("SELECT held_for AS id FROM reserved_names WHERE name_hash = ? AND held_for IS NOT NULL").get(nameHash(name));
+    return row ? { id: row.id, name: stone(row.id) } : null;
+  }
+
   // ---- the download -----------------------------------------------------------------------------------------------
   // Everything kept about the account, in plain names. Secrets are not data about the person and are left out: the
   // password's hash, session tokens' hashes, passkeys' keys, the authenticator's setup key, recovery codes' hashes.
@@ -50,7 +68,7 @@ export class AccountData {
     const email = this.has("emails") ? this.db.prepare("SELECT address, created_at, confirmed_at FROM emails WHERE player_id = ?").get(id) : null;
     const totp = this.db.prepare("SELECT created_at, confirmed_at FROM totp WHERE player_id = ?").get(id);
     return {
-      about: "Everything this service keeps about your account. Secrets (your password's hash, sign-in tokens, passkey keys, the authenticator's setup key) are not included.",
+      about: "What this service keeps about your account. Not included: secrets (your password's hash, sign-in tokens, passkey keys, the authenticator's setup key) and what others recorded about you (reports by other players, the moderators' log).",
       made: iso(now),
       account: { id: p.id, name: p.name, created: iso(p.created_at), role: this.db.prepare("SELECT role FROM player_roles WHERE player_id = ?").get(id)?.role ?? "player",
         lastAddress: this.db.prepare("SELECT ip, at FROM player_addresses WHERE player_id = ?").all(id).map((r) => ({ address: r.ip, at: iso(r.at) }))[0] ?? null },
@@ -90,8 +108,8 @@ export class AccountData {
   }
 
   // ---- deletion ---------------------------------------------------------------------------------------------------
-  // { name, held } or null when there is no such (undeleted) account. held: banned now, so the name and the last
-  // address stay until the ban ends.
+  // { name, stone, held } or null when there is no such (undeleted) account. held: banned now, so the name stays
+  // reserved and the last address stays until the ban ends.
   delete(id, now) {
     const p = this.db.prepare("SELECT id, name FROM players WHERE id = ? AND deleted_at IS NULL").get(id);
     if (!p) return null;
@@ -112,68 +130,85 @@ export class AccountData {
       if (this.has("tournament_players"))
         this.db.prepare("DELETE FROM tournament_players WHERE player_id = ? AND tournament_id IN (SELECT id FROM tournaments WHERE started_at IS NULL)").run(id);
       this.db.prepare(`DELETE FROM bans WHERE player_id = ? AND NOT (${ACTIVE})`).run(id, now);
-      this.db.prepare("UPDATE players SET pw_salt = ?, pw_hash = ?, created_at = 0, deleted_at = ? WHERE id = ?")
-        .run(randomBytes(16).toString("hex"), randomBytes(32).toString("hex"), now, id);
-      this.scrub(id, p.name, held ? [] : [...addresses]);
-      if (!held) this.finish(id, p.name, now);
+      if (!held) this.db.prepare("DELETE FROM player_addresses WHERE player_id = ?").run(id);
+      this.scrub(id, p.name, [...addresses]);
+      this.db.prepare("UPDATE players SET name = ?, pw_salt = ?, pw_hash = ?, created_at = 0, deleted_at = ? WHERE id = ?")
+        .run(stone(id), randomBytes(16).toString("hex"), randomBytes(32).toString("hex"), now, id);
+      this.db.prepare("INSERT OR REPLACE INTO reserved_names (name_hash, until, held_for) VALUES (?, ?, ?)").run(nameHash(p.name), held ? HELD : now + RESERVE_MS, held ? id : null);
       this.db.exec("COMMIT");
     } catch (error) {
       this.db.exec("ROLLBACK");
       throw error;
     }
-    return { name: p.name, held };
+    return { name: p.name, stone: stone(id), held };
   }
 
-  // The name leaves the row, is reserved, and what a ban kept goes too.
-  finish(id, name, now) {
-    this.db.prepare("DELETE FROM bans WHERE player_id = ?").run(id);
-    this.db.prepare("DELETE FROM player_addresses WHERE player_id = ?").run(id);
-    this.db.prepare("UPDATE players SET name = ? WHERE id = ?").run(`${DELETED} ${id}`, id);
-    this.db.prepare("INSERT OR REPLACE INTO reserved_names (name_hash, until) VALUES (?, ?)").run(nameHash(name), now + RESERVE_MS);
-  }
-
-  // Deleted accounts that were held by a ban which has ended meanwhile: how many were finished.
+  // Deleted accounts that a ban held and whose ban has ended meanwhile (run out, or lifted): the ban's rows and the
+  // address go, and the name's 90 days begin. How many were finished.
   finishDeletions(now) {
-    const held = this.all(`SELECT id, name FROM players p WHERE deleted_at IS NOT NULL AND name NOT LIKE '${DELETED} %'
-      AND NOT EXISTS (SELECT 1 FROM bans b WHERE b.player_id = p.id AND ${ACTIVE})`, now);
-    for (const p of held) {
-      const addresses = this.db.prepare("SELECT ip FROM player_addresses WHERE player_id = ?").all(p.id).map((r) => r.ip);
+    const done = this.all(`SELECT held_for AS id FROM reserved_names r WHERE held_for IS NOT NULL
+      AND NOT EXISTS (SELECT 1 FROM bans b WHERE b.player_id = r.held_for AND ${ACTIVE})`, now);
+    for (const { id } of done) {
       this.db.exec("BEGIN");
       try {
-        this.finish(p.id, p.name, now);
-        this.scrub(p.id, p.name, addresses);
+        this.db.prepare("DELETE FROM bans WHERE player_id = ?").run(id);
+        this.db.prepare("DELETE FROM player_addresses WHERE player_id = ?").run(id);
+        this.db.prepare("UPDATE reserved_names SET until = ?, held_for = NULL WHERE held_for = ?").run(now + RESERVE_MS, id);
         this.db.exec("COMMIT");
       } catch (error) {
         this.db.exec("ROLLBACK");
         throw error;
       }
     }
-    return held.length;
+    // an address held with a long ban goes after 90 days all the same
+    this.db.prepare("DELETE FROM player_addresses WHERE player_id IN (SELECT id FROM players WHERE deleted_at IS NOT NULL AND deleted_at <= ?)").run(now - RESERVE_MS);
+    return done.length;
   }
 
-  // The name (and these addresses) out of what other rows say in words: who did something, to whom, and why.
-  // Whole words only, any case. What other players wrote to each other is theirs and is not touched.
+  // The name (and these addresses) out of the records that stay.
+  // - Where a column holds exactly a name (who banned, who set a role), an equal name is replaced.
+  // - Words are searched only in rows that are the account's own: what was recorded about it or by it, the reports
+  //   it filed. JSON is read as JSON, never as text, and only its words are changed, never its keys.
+  // What other people wrote about other accounts is theirs and is not searched.
   scrub(id, name, addresses) {
     // (a name may hold . _ - itself, so "bob" is not taken out of "bob.b" or "bob-2"; an address not out of a longer one)
     const quote = (w) => String(w).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
     const named = new RegExp(`(?<![A-Za-z0-9_-]|[A-Za-z0-9]\\.)${quote(name)}(?![A-Za-z0-9_-]|\\.[A-Za-z0-9])`, "gi");
     const numbered = addresses.length ? new RegExp(`(?<![0-9A-Fa-f:.])(?:${addresses.map(quote).join("|")})(?![0-9A-Fa-f:]|\\.[0-9])`, "gi") : null;
-    const clean = (text) => (numbered ? text.replace(numbered, "(removed)") : text).replace(named, DELETED);
+    const clean = (text) => (numbered ? String(text).replace(numbered, "(removed)") : String(text)).replace(named, DELETED);
+    // (the words in it, never its keys: those are the record's own shape)
+    const walk = (v) => (typeof v === "string" ? clean(v) : Array.isArray(v) ? v.map(walk)
+      : v && typeof v === "object" ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, walk(x)])) : v);
+    const cleanJson = (text) => {
+      try {
+        return JSON.stringify(walk(JSON.parse(text)));
+      } catch {
+        return null;  // not JSON after all: nothing of it is kept
+      }
+    };
+    const rewrite = (table, column, how, where, args) => {
+      if (!this.has(table)) return;
+      for (const row of this.db.prepare(`SELECT id AS k, ${column} AS v FROM ${table} WHERE ${column} IS NOT NULL AND (${where})`).all(...args)) {
+        const next = how(String(row.v));
+        if (next !== row.v) this.db.prepare(`UPDATE ${table} SET ${column} = ? WHERE id = ?`).run(next, row.k);
+      }
+    };
+    const acted = !SERVICE_NAMES.has(name.toLowerCase());  // do rows that say this name mean this account?
+    const is = (column) => `${column} = ? COLLATE NOCASE`;
+    // the account's own rows, in words
+    rewrite("audit_log", "detail", cleanJson, "actor_id = ? OR target_id = ?", [id, id]);
+    // (a match's details are the other players' record too, and hold slots and results, no names: left as they are)
+    rewrite("bans", "reason", clean, acted ? `player_id = ? OR ${is("by_name")} OR ${is("lifted_by")}` : "player_id = ?", acted ? [id, name, name] : [id]);
+    for (const column of ["reason", "note"]) rewrite("reports", column, clean, acted ? `reporter_id = ? OR ${is("handled_by")}` : "reporter_id = ?", acted ? [id, name] : [id]);
+    if (acted) {
+      rewrite("mutes", "reason", clean, `${is("by_name")} OR ${is("lifted_by")}`, [name, name]);
+      rewrite("tournaments", "name", clean, is("created_by"), [name]);
+    }
+    // the name itself, where a column holds one
     this.db.prepare("UPDATE audit_log SET actor = ? WHERE actor_id = ?").run(DELETED, id);
     this.db.prepare("UPDATE audit_log SET target = ? WHERE target_id = ?").run(DELETED, id);
-    // (a ban on an address alone is the service's own record and keeps its address)
-    const mine = `id IN (SELECT match_id FROM match_players WHERE player_id = ${Number(id)})`;
-    const columns = [["audit_log", "id", ["actor", "target", "detail"]], ["bans", "id", ["reason", "by_name", "lifted_by"]], ["mutes", "id", ["reason", "by_name", "lifted_by"]],
-      ["reports", "id", ["reason", "handled_by", "note"]], ["player_roles", "player_id", ["set_by"]], ["matches", "id", ["detail"], mine], ["tournaments", "id", ["name", "created_by"]]];
-    for (const [table, key, cols, where] of columns) {
-      if (!this.has(table)) continue;
-      for (const col of cols) {
-        for (const row of this.db.prepare(`SELECT ${key} AS k, ${col} AS v FROM ${table} WHERE ${col} IS NOT NULL${where ? ` AND ${where}` : ""}`).all()) {
-          const text = String(row.v);
-          const next = clean(text);
-          if (next !== text) this.db.prepare(`UPDATE ${table} SET ${col} = ? WHERE ${key} = ?`).run(next, row.k);
-        }
-      }
-    }
+    if (!acted) return;
+    for (const [table, columns] of [["bans", ["by_name", "lifted_by"]], ["mutes", ["by_name", "lifted_by"]], ["reports", ["handled_by"]], ["player_roles", ["set_by"]], ["tournaments", ["created_by"]]])
+      if (this.has(table)) for (const column of columns) this.db.prepare(`UPDATE ${table} SET ${column} = ? WHERE ${column} = ? COLLATE NOCASE`).run(DELETED, name);
   }
 }

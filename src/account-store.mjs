@@ -264,6 +264,18 @@ export class AccountStore {
   }
 
   // What a token stands for, if it is good now and its address is still the account's: { playerId, address } or null.
+  // The same work on the database as newMailToken, for nobody: asking for a link costs the same time whether or not
+  // one is made, so the time tells nothing about the name that was typed.
+  idleMailToken(now) {
+    this.db.prepare("DELETE FROM mail_tokens WHERE player_id = 0 AND kind = 'none'").run();
+    this.db.prepare("INSERT INTO mail_tokens (token_hash, player_id, kind, address, created_at, expires_at) VALUES (?, 0, 'none', '', ?, ?)")
+      .run(sha256(`mail:none:${randomBytes(32).toString("base64url")}`), now, now);
+  }
+
+  dropMailTokens(playerId, kind) {
+    this.db.prepare("DELETE FROM mail_tokens WHERE player_id = ? AND kind = ?").run(playerId, kind);
+  }
+
   mailToken(token, kind, now) {
     if (typeof token !== "string" || !token || token.length > 100) return null;
     const r = this.db.prepare(`SELECT t.player_id, t.address FROM mail_tokens t JOIN emails e ON e.player_id = t.player_id AND e.address = t.address

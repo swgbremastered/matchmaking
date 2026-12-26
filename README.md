@@ -311,11 +311,21 @@ From then on a password alone signs in nowhere:
   for sessions opened after the protection was added; adding or removing a second step ends every older sign-in.
 - **On the admin dashboard** the log-in form takes the code (or a recovery code) with the password, and an admin
   account without two-step sign-in is not let in at all. The dashboard runs no script, so it has no passkey button.
-- **A sensitive change** (password, authenticator, passkeys, new recovery codes) asks for a fresh sign-in: the
-  password and a code, or a passkey. Each such change ends the account's other sign-ins.
+- **A sensitive change** (password, authenticator, passkeys, new recovery codes, the email address) asks for a
+  fresh sign-in: the password and a code, or a passkey. Each such change ends the account's other sign-ins: the
+  other browsers, the game's kept sign-ins, the open game connection, the dashboard, and a sign-in that waits
+  between its two steps. So do the download, the deletion and signing a game in (`/link`) ask for a fresh sign-in.
 - **A lost password** (`/recover`) takes one recovery code in place of the password; the second step is still asked
-  for (the app's code, a passkey, or another recovery code) before the new password is put in place. Two-step sign-in
+  for (the app's code or a passkey) before the new password is put in place. **A second recovery code is not taken
+  there**: one code replaces one factor, so the sheet of codes alone is never the whole account. Two-step sign-in
   stays on.
+- **Signed out means closed.** A game connection that is signed out (or kicked, or banned) is told, is nobody from
+  that moment, and is closed for good even if the other side keeps its end open; requests it still sends are not
+  heard.
+- **Staff powers in the game.** With `moderation.staffTwoStep: true` the `mod_*` requests and the staff's tournament
+  requests are refused for an account without two-step sign-in (it then signs the game in through the browser). Off
+  by default, because the game cannot sign in through the browser yet: until it can, an account with two-step
+  sign-in cannot log in to the game at all.
 - **Wrong second-step codes** count per account: 5 in a quarter of an hour, 20 in a day, then codes are refused for
   the rest of that time. Only someone who already gave the right password gets that far.
 
@@ -376,9 +386,14 @@ player needs to give an address. Without a mail service none of this shows.
   goes to it, the link opens a page with one button, and pressing it confirms. The address is used for a lost password
   and for notices about the account's security (password, two-step sign-in, address changed; account deleted), and is
   shown to nobody.
+- The message that asks to confirm an address names no account: it goes to an address nobody has confirmed yet, and
+  an account's name is a player's own words.
 - A lost password: `/recover` takes the account's name and answers the same whether or not there is such an account,
-  whether or not it has an address. A link goes to the confirmed address: good once, for 30 minutes; a newer one
-  replaces an older; three an hour per account.
+  whether or not it has an address; the page answers first and looks the name up afterwards, and does the same work
+  on the database either way, so the time tells nothing either. A link goes to the confirmed address: good once, for
+  30 minutes; a newer one replaces an older; a password change made another way ends it. A link that is not mailed
+  (the limits below) is not made, so it replaces none.
+- A reset link is for a browser that is signed out: opened while signed in, the page says so and the link stays good.
 - **The link stands for the password only.** On an account with two-step sign-in the second step is still asked for
   before the new password is put in place, and two-step sign-in stays on.
 - A link's token is random, kept as its hash (`mail_tokens`), and used up when the page's form is sent, not when the
@@ -387,14 +402,18 @@ player needs to give an address. Without a mail service none of this shows.
 - Mail is sent by a small SMTP client of our own (`src/mail.mjs`), over TLS or STARTTLS with the certificate checked;
   without encryption only to a service on the same machine, and then without a password. It refuses to go on in the
   clear when a service does not offer STARTTLS. An address that could name more than one mailbox or add a header is
-  refused. 200 messages an hour in all.
+  refused. One silence may last 15 seconds and one message a minute in all.
+- Limits, each per hour: links asked for by one account 3, from one network address 10, to one mailbox 5 (whoever
+  asks), links in all 200; notices 200, counted apart so that a flood of links cannot hold back the notice of a
+  changed password. Over a limit the email page says that nothing was sent and changes nothing.
 
 ### Your data, and deleting an account
 
-`/data` gives one JSON file with everything kept about the account (after a fresh sign-in): the account, email,
+`/data` gives one JSON file with what is kept about the account (after a fresh sign-in): the account, email,
 sign-ins with their addresses, ratings, season records, matches, tournaments, friends, direct messages, replays
-uploaded, bans, mutes and reports filed. Secrets are not in it: the password's hash, token hashes, passkey keys, the
-authenticator's setup key.
+uploaded, bans, mutes and reports filed. Not in it: secrets (the password's hash, token hashes, passkey keys, the
+authenticator's setup key), and what others recorded about the account (reports by other players, the moderators'
+log).
 
 `/delete` (a fresh sign-in, and the account's name typed) removes the account (`src/account-data.mjs`):
 
@@ -403,15 +422,28 @@ authenticator's setup key.
   replays the player uploaded, entries in tournaments that have not begun, the last network address. The game
   connection, the party, the queue and the lobby are left first.
 - **Kept, without the name**: finished matches stay for the other players. The row in `players` stays as a stone in
-  its place, named `Deleted player N`, with no password; it cannot log in and is found by no name. A running
-  tournament keeps the bracket's entry under that name.
-- **The name in words**: where other rows say the name as text (the audit log, who banned or muted whom, who handled a
-  report, a report's or ban's reason, a match's details, a tournament's name and maker), it becomes "Deleted player",
-  and the account's known addresses become "(removed)". What other players wrote to each other is theirs and stays.
+  its place, named `Deleted player N` from that moment, with no password; it cannot log in and is found by no name.
+  N is the account's number, so one deleted player's games can still be told from another's. A running tournament
+  keeps the bracket's entry, and a match still being played ends for the others, both under the stone's name; the
+  deleted account gets no rating from it and is on no ladder. Reports the player filed about others stay, without
+  the name.
+- **The name in the records that stay.** Where a column holds exactly a name (who banned, who muted, who handled a
+  report, who set a role, who made a tournament) an equal name becomes "Deleted player". Words are searched only in
+  rows that are the account's own: the moderators' log about it or by it, the reports it filed, bans it gave,
+  tournaments it made; there the name becomes "Deleted player" and the account's known addresses "(removed)". JSON
+  is read as JSON, and only its words change, never its keys. A match's details are the other players' record too
+  (slots and results, no names) and are left as they are. **What other people wrote about other accounts is not searched**: a moderator's
+  note that happens to mention the name in someone else's ban stays as written, and so does a ban on an address
+  alone. So an account named `the` or `false` changes nobody else's records by deleting itself, and an account named
+  like the service's own actors (`operator`, `config`) does not take their name out of the records.
 - **The name is reserved for 90 days**, as a hash (`reserved_names`), and reads as taken; then it is free.
-- **A banned player's name and last address are kept until the ban ends**: the account is gone all the same, but the
-  name cannot be registered, and no new account is made from that address while the ban runs. When the ban has ended
-  the hourly sweep removes the name and the address too, and the 90 days start.
+- **A banned account is held**: the account is gone all the same and the name leaves the row at once, but its hash
+  stays reserved for as long as the ban runs, and no new account is made from its last network address meanwhile
+  (the refusal there says only that, not whose ban or why). Staff still see the ban, under `Deleted player N`, and
+  can lift it by that name or the old one. When the ban has ended the hourly sweep removes the ban's rows and the
+  address, and the name's 90 days start. The address goes after 90 days in any case: addresses change hands.
+- **An admin account is not deleted from the page**: the operator takes the role away first (`src/admin.mjs`, and out
+  of `moderation.admins`), so that the name, free again after 90 days, makes nobody an admin.
 - **Backups** still hold the account until they run out (`account.backupDays`, as HOSTING.md sets them up: 14 days);
   the pages say so. Logs and Discord posts made earlier are outside the database and are not changed.
 
@@ -448,15 +480,19 @@ Rules the server keeps, whatever a client does:
 
 - The code is in no link. The page takes it from the form the player fills in, never from the address: a link with a
   code in it could be sent to a player, whose confirming would sign the sender's game in to that player's account.
-  For the same reason the page shows what is waiting (when it was asked, from which address, which game version) and
-  asks before anything happens.
+  For the same reason the page shows what is waiting (when it was asked, whether from the same network address as
+  the browser or a different one, which game version) and asks before anything happens. It does not show the
+  address itself: whoever types a code seen somewhere would learn where that game is.
+- Typing a code needs a fresh sign-in on the pages (the password again after ten minutes): a browser left signed in
+  is not enough to sign a game in.
 - A code works once and for five minutes, and belongs to the connection that asked. It is over when that connection
   closes, logs in another way, asks again (the newer code replaces it) or takes it back.
 - Wrong, used, expired and unknown codes get the same answer on the page. An account may type ten wrong codes in a
   quarter of an hour; asking counts against the address's log-in limit; one connection may ask five times; five codes
   may wait per address and 500 in all.
 - A connection that waits for the browser is kept open for the code's time in place of the short time a connection
-  otherwise has to log in (`limits.authTimeoutMs`), and gets that short time again when the code is over.
+  otherwise has to log in (`limits.authTimeoutMs`), and gets that short time again when the code is over. A
+  `browser_login_cancel` with no code waiting changes nothing, so it is no way to stay connected without logging in.
 - The log-in itself is the ordinary one: the ban check, the takeover of an older connection, the session list (the
   session shows as "browser" with how the browser was signed in).
 

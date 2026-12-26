@@ -64,6 +64,8 @@ export const DEFAULTS = Object.freeze({
   },
   moderation: {
     admins: [],                    // account names made admins at start (existing accounts only; see README.md)
+    staffTwoStep: false,           // true: moderators' and admins' powers in the game need two-step sign-in on the account
+                                   // (the game then signs in through the browser); the dashboard needs it always
     reportsPerHour: 5,             // player reports per reporter
     reportMax: 300,                // characters in a report's reason
     reasonMax: 300,                // characters in a ban's or a mute's reason
@@ -220,6 +222,8 @@ export function validate(c) {
   if (!(c.account.backupDays >= 0)) throw new Error("account.backupDays is a number of days");
   const mail = c.account.mail;
   if (mail.host) {
+    // a mailed link carries a secret: it leads to an https address (or to this machine, for trying things out)
+    if (c.account.origin && !/^https:\/\/|^http:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/.test(c.account.origin)) throw new Error("account.mail needs an https account.origin: the links it sends carry secrets");
     if (!["tls", "starttls", "none"].includes(mail.security)) throw new Error('account.mail.security is "tls", "starttls" or "none"');
     if (!/^[^\s@]+@[^\s@]+$/.test(mail.from)) throw new Error("account.mail.from is the sender's email address");
     if (!(Number.isInteger(mail.port) && mail.port > 0 && mail.port < 65536)) throw new Error("account.mail.port is a port number");

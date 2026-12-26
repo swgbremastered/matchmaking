@@ -165,7 +165,7 @@ export class Tournaments {
   // ---- staff actions ------------------------------------------------------------------------------------------
   staff(conn) {
     const player = this.mm.requirePlayer(conn);
-    const actor = this.mm.moderation.actorFor(player);
+    const actor = this.mm.moderation.gameActorFor(player);
     this.mm.moderation.need(actor, "moderator");
     return actor;
   }

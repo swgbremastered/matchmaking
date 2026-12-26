@@ -167,7 +167,8 @@ export class Store {
   }
 
   ensureRating(playerId, pool) {
-    this.db.prepare("INSERT OR IGNORE INTO ratings (player_id, pool, rating, peak) VALUES (?, ?, ?, ?)").run(playerId, pool, START_RATING, START_RATING);
+    // (a deleted account has no ratings and gets none: a match it left behind still ends for the others)
+    this.db.prepare("INSERT OR IGNORE INTO ratings (player_id, pool, rating, peak) SELECT id, ?, ?, ? FROM players WHERE id = ? AND deleted_at IS NULL").run(pool, START_RATING, START_RATING, playerId);
   }
 
   rating(playerId, pool) {
@@ -190,7 +191,7 @@ export class Store {
     if (isCasualPool(pool)) throw new Error("no such leaderboard");
     return this.db.prepare(`
       SELECT p.name, r.rating, r.wins, r.losses, r.streak FROM ratings r JOIN players p ON p.id = r.player_id
-      WHERE r.pool = ? ORDER BY r.rating DESC, p.name LIMIT ?`).all(pool, limit)
+      WHERE r.pool = ? AND p.deleted_at IS NULL ORDER BY r.rating DESC, p.name LIMIT ?`).all(pool, limit)
       .map((r, i) => ({ rank: i + 1, ...r, division: divisionForRating(r.rating) }));
   }
 

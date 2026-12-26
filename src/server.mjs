@@ -92,6 +92,7 @@ if (c.account.enabled) {
     const m = c.account.mail;
     if (m.host) {
       const password = m.passwordFile ? readFileSync(m.passwordFile, "utf8").trim() : (process.env.SWGB_MM_MAIL_PASSWORD ?? "");
+      if (m.user && !password) throw new Error("account.mail.user is set but there is no password: set account.mail.passwordFile or SWGB_MM_MAIL_PASSWORD");
       mailer = new Mailer({ host: m.host, port: m.port, security: m.security, user: m.user, password, from: m.from, name: c.account.siteName });
       if (!c.account.origin) log.event("warn", "mail_off", { reason: "account.origin is not set: a mailed link would lead nowhere" });
     }

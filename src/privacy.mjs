@@ -43,10 +43,10 @@ ${mailOn ? "<li><b>An email address</b>, only if you give one: used to reset a l
 
 <h2>What you can do</h2>
 <ul>
-<li><b>See and download</b> everything kept about your account: <a href="/data">Your data</a>.</li>
+<li><b>See and download</b> what is kept about your account: <a href="/data">Your data</a>. Not in the file: your password (it is not stored), and what others recorded about you (reports by other players, the moderators' log); ask for those at the address above.</li>
 <li><b>Correct</b>: change your password${mailOn ? ", your email address" : ""} and your sign-in methods on these pages.</li>
-<li><b>Delete</b> the account: <a href="/delete">Delete the account</a>. Removed at once: ratings and season records, friends, messages, the email address, passkeys, sign-ins, replays you uploaded. The games you played stay in the other players' histories with "Deleted player" in place of your name. The name stays reserved for 90 days and is then free. What other players wrote to each other stays theirs.</li>
-<li>If the account is <b>banned</b> when it is deleted, its name and last network address are kept until the ban ends, so that deleting is no way around a ban. A ban on a network address stays until it is lifted.</li>
+<li><b>Delete</b> the account: <a href="/delete">Delete the account</a>. Removed at once: ratings and season records, friends, messages, the email address, passkeys, sign-ins, replays you uploaded. The games you played stay in the other players' histories with "Deleted player" and a number in place of your name (the same number for all your games, so they can still be told from another deleted player's). Also kept without your name: your place in a tournament that is running, and reports you filed about other players. In the moderators' records your name is replaced where it is recorded as a name and in what was recorded about you; a note a moderator wrote about someone else is not searched for it. The name stays reserved for 90 days, kept as a hash and not as the name, and is then free. What other players wrote to each other stays theirs.</li>
+<li>If the account is <b>banned</b> when it is deleted, the ban, the reserved name and the last network address are kept until the ban ends (the address for 90 days at most), so that deleting is no way around a ban. A ban on a network address stays until it is lifted.</li>
 <li>For anything else (an objection, a question, a request you cannot do here), write to ${contact}.</li>
 </ul>
 </section>`;

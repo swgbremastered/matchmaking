@@ -306,10 +306,12 @@ export class Matchmaker {
   }
 
   onData(conn, chunk) {
+    if (conn.gone) return;
     if (conn.mode === "relay") return this.relayData(conn, chunk);
     conn.buffer += chunk.toString("latin1");
     const max = this.limits.maxLineBytes;
     for (let nl; (nl = conn.buffer.indexOf("\n")) >= 0;) {
+      if (conn.gone) return;  // signed out by an earlier line of this same read
       if (nl > max) {
         this.log.event("warn", "line_too_long", { ip: conn.ip, player: conn.player?.name, bytes: nl });
         return conn.socket.destroy();
@@ -396,7 +398,8 @@ export class Matchmaker {
   }
 
   requirePlayer(conn) {
-    if (!conn.player) throw new Error("log in first");
+    // (the player's one live connection: not one that was signed out, kicked or taken over)
+    if (!conn.player || conn.gone || this.online.get(conn.player.id) !== conn) throw new Error("log in first");
     return conn.player;
   }
 
@@ -594,9 +597,12 @@ export class Matchmaker {
   // The code is over without a log-in: it ran out (the game is told) or the game took it back.
   browserLoginEnd(conn, why) {
     clearTimeout(conn.browserTimer);
-    if (!this.browserLogins.drop(conn) && why) return;
+    const had = this.browserLogins.drop(conn);
     if (conn.player || conn.socket.destroyed) return;
+    // Its time ran out: say so, and the time to log in starts again (whether or not the sweep took the code first).
+    // A cancel with nothing waiting changes nothing: it is no way to put off the log-in time.
     if (why) this.send(conn, { t: "error", re: "browser_login", message: why, expired: true });
+    else if (!had) return;
     this.armAuthTimer(conn);
   }
 
@@ -793,8 +799,20 @@ export class Matchmaker {
     if (!conn) return;
     this.send(conn, message);
     this.log.event("info", message.t, { player: conn.player?.name, ip: conn.ip });
-    conn.socket.end();
     this.onClose(conn);
+    // The connection is nobody from here on. A client that keeps its side open and goes on sending is not heard:
+    // the socket is closed for good once the message above is out.
+    conn.player = null;
+    conn.gone = true;
+    conn.socket.destroySoon();
+  }
+
+  // A deleted account: what is still running (a match, a started lobby) keeps its place under the stone's name, so
+  // that results, logs and announcements made later do not say the old one.
+  forgetPlayer(playerId, name) {
+    for (const match of this.matches.values()) for (const p of match.participants) if (p.playerId === playerId) p.name = name;
+    for (const room of this.rooms.values()) for (const p of room.players) if (p.playerId === playerId) p.name = name;
+    for (const party of this.parties.values()) party.invites.delete(playerId);
   }
 
   broadcast(text, from) {
