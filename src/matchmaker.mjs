@@ -35,6 +35,7 @@ import { asLogger } from "./log.mjs";
 import { Moderation } from "./moderation.mjs";
 import { Tournaments } from "./tournaments.mjs";
 import { Seasons } from "./seasons.mjs";
+import { Live } from "./live.mjs";
 
 const REPLAY_CHUNK = 24 * 1024;          // raw bytes per replay chunk (base64 keeps a line under maxLineBytes)
 const REPLAY_MAX = 32 * 1024 * 1024;     // the largest replay kept (without a `replays` option)
@@ -65,7 +66,7 @@ const MAX_BROWSER_ASKS = 5;  // codes one connection may ask for
 export class Matchmaker {
   constructor({ store, catalog, host = "127.0.0.1", port = 4317, minQueueMs = 15_000, ffaPlayers = 4, acceptMs = 30_000,
     corroborationMs = 60_000, weeklyRotation = WEEKLY_ROTATION, now = () => Date.now(), log = console.log,
-    tls: tlsSource = null, limits = {}, replays = {}, messages = {}, moderation = {}, discord = null, tournaments = {}, seasons = {}, accountKey = null, browserLogin = {} } = {}) {
+    tls: tlsSource = null, limits = {}, replays = {}, messages = {}, moderation = {}, discord = null, tournaments = {}, seasons = {}, accountKey = null, browserLogin = {}, live = {} } = {}) {
     this.store = store;
     this.catalog = catalog;
     this.host = host;
@@ -115,7 +116,8 @@ export class Matchmaker {
     this.discord = discord;        // a DiscordNotifier, or null
     this.tournaments = new Tournaments({ mm: this, config: tournaments });
     this.seasons = new Seasons({ store, config: seasons, now, log: this.log });
-    this.extensions = [this.moderation, this.tournaments, { handle: (conn, m) => this.seasons.handle(this, conn, m) }];  // more request handlers: handle(conn, m) -> true when it was theirs
+    this.live = new Live({ mm: this, config: live });  // watching a running match
+    this.extensions = [this.moderation, this.tournaments, this.live, { handle: (conn, m) => this.seasons.handle(this, conn, m) }];  // more request handlers: handle(conn, m) -> true when it was theirs
   }
 
   // With port 0 (tests) the UDP port is picked first and the TCP port takes the same number: a TCP pick
@@ -159,6 +161,7 @@ export class Matchmaker {
     clearInterval(this.timer);
     clearInterval(this.sweepTimer);
     for (const match of this.matches.values()) clearTimeout(match.timer);
+    this.live.stop();
     for (const s of this.sockets) s.destroy();
     for (const c of this.online.values()) c.socket.destroy();
     await new Promise((resolve) => this.tcp.close(resolve));
@@ -378,6 +381,7 @@ export class Matchmaker {
 
   onClose(conn) {
     if (conn.mode === "relay") return this.relayClose(conn);
+    this.live.onClose(conn);
     const id = conn.player?.id;
     if (!id || this.online.get(id) !== conn) return;
     this.online.delete(id);
@@ -390,6 +394,7 @@ export class Matchmaker {
       if (match.state === "accept") this.cancelMatch(match, `${conn.player.name} disconnected`);
       else if (match.state === "playing") {
         match.gone.add(id);
+        this.live.onPlayerGone(match, id);
         this.maybeResolve(match);
       }
     }
@@ -907,6 +912,8 @@ export class Matchmaker {
 
   startMatch(match) {
     match.state = "playing";
+    match.startedAt = this.now();
+    match.version = this.online.get(match.hostPlayerId)?.version ?? "";
     this.store.createMatch({ id: match.id, kind: match.kind, queueId: match.queueId, pool: match.pool, mapId: match.map.id,
       ranked: match.ranked, casualPool: match.casualPool, week: match.week,
       players: match.participants.map((p) => ({ playerId: p.playerId, slot: p.slot, team: p.team })) });
@@ -1023,6 +1030,7 @@ export class Matchmaker {
       places: m.places && typeof m.places === "object" ? m.places : null
     });
     if (!match.firstReportAt) match.firstReportAt = this.now();
+    this.live.onPlayerGone(match, me.playerId);
     this.log(`[matchmaking] ${match.id}: slot ${me.slot} reports ${JSON.stringify(match.reports.get(me.slot))}`);
     this.maybeResolve(match);
   }
@@ -1075,6 +1083,7 @@ export class Matchmaker {
       this.notify((d) => d.matchCompleted({ id: match.id, map: match.map?.name, winner: side(winner), loser: side(loser) }));
     }
     this.matches.delete(match.id);
+    this.live.onResolved(match);
     if (match.tournament) this.tournaments.onResult(match, status, winners);
     this.refreshPresence();
   }
@@ -1274,7 +1283,7 @@ export class Matchmaker {
     const ai = [...room.ai.entries()].sort((a, b) => a[0] - b[0]).map(([, a], i) => ({ name: `Computer (${a.difficulty})`,
       slot: participants.length + i + 1, team: room.pool === "ffa" ? participants.length + i + 1 : a.team, civ: a.civ, difficulty: a.difficulty }));
     const match = {
-      ai,
+      ai, locked: Boolean(room.password),
       id: `match-${randomBytes(4).toString("hex")}`, kind: "lobby", ranked: room.ranked, settings: room.settings,
       queueId: room.pool === "solo" ? "1v1" : room.pool, pool: room.pool, map: room.map, seed: randomInt(1, 0x7fffffff),
       participants, hostPlayerId: room.hostId, accepted: new Set(), state: "accept", reports: new Map(), gone: new Set(), firstReportAt: 0
@@ -1606,6 +1615,7 @@ export class Matchmaker {
     // the longest one is kept: a player who left early recorded less of the game
     const kept = (this.store.replay(matchId)?.size ?? -1) < data.length;
     if (kept) this.store.putReplay(matchId, player.id, data);
+    if (kept) this.live.onReplay(matchId);
     this.log(`[matchmaking] ${matchId}: replay from ${player.name}, ${data.length} bytes${kept ? "" : " (a longer one is kept)"}`);
     return this.send(conn, { t: "replay_stored", match: matchId, size: data.length, kept });
   }

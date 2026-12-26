@@ -113,6 +113,12 @@
     "timeoutMs": 10000,
     "siteUrl": ""
   },
+  "live": {
+    "enabled": true,
+    "delaySeconds": 120,
+    "maxBytes": 33554432,
+    "maxWatchers": 50
+  },
   "tournaments": {
     "maxPlayers": 64,
     "retrySeconds": 30,

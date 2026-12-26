@@ -51,7 +51,7 @@ if (c.account.keyFile) {
   }
 }
 const mm = new Matchmaker({ store, catalog, accountKey, host: c.host, port: c.port, minQueueMs: c.minQueueMs, ffaPlayers: c.ffaPlayers,
-  acceptMs: c.acceptMs, corroborationMs: c.corroborationMs, log, tls: certs, limits: c.limits, replays: c.replays, messages: c.messages, moderation: c.moderation, tournaments: c.tournaments, seasons: c.seasons,
+  acceptMs: c.acceptMs, corroborationMs: c.corroborationMs, log, tls: certs, limits: c.limits, replays: c.replays, messages: c.messages, moderation: c.moderation, tournaments: c.tournaments, live: c.live, seasons: c.seasons,
   discord: c.discord.webhookUrl ? new DiscordNotifier({ config: c.discord, log }) : null });
 await mm.start();
 let health = null;

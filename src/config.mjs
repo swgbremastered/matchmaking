@@ -129,6 +129,12 @@ export const DEFAULTS = Object.freeze({
     timeoutMs: 10_000,
     siteUrl: ""                    // the public pages' address (https://stats.example.com): results link to the match
   },
+  live: {
+    enabled: true,                 // running matches can be watched (never those of a lobby with a password)
+    delaySeconds: 120,             // how far behind the game a watcher is, so that nobody can tell a player what they see
+    maxBytes: 32 * 1024 * 1024,    // the longest recording passed on (kept in memory while somebody watches)
+    maxWatchers: 50                // per match
+  },
   tournaments: {
     maxPlayers: 64,                // the largest bracket a tournament may ask for
     retrySeconds: 30,              // a tournament match not taken up is offered again after this
@@ -244,6 +250,7 @@ export function validate(c) {
   }
   if (c.discord.webhookUrl && !/^https:\/\//.test(c.discord.webhookUrl)) throw new Error("discord.webhookUrl must be an https:// address");
   for (const k of ["perPlayerPerHour", "timeoutMs"]) posInt(c.discord[k], `discord.${k}`);
+  for (const k of ["delaySeconds", "maxBytes", "maxWatchers"]) posInt(c.live[k], `live.${k}`);
   for (const k of ["maxPlayers", "retrySeconds", "defaultNoShowMinutes", "maxOpen"]) posInt(c.tournaments[k], `tournaments.${k}`);
   if (c.tournaments.maxPlayers < 2 || c.tournaments.maxPlayers > 256) throw new Error("tournaments.maxPlayers is 2 to 256");
   if (!(c.seasons.softReset >= 0 && c.seasons.softReset <= 1)) throw new Error("seasons.softReset is 0 to 1");
