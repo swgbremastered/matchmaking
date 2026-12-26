@@ -179,3 +179,29 @@ test("live: every player's game is gone and there is no result: the stored repla
   for (const c of [b, w]) c.close();
   await mm.stop();
 });
+
+test("live: a running tournament match is listed first, with its tournament, and can be watched", async () => {
+  const { mm, store } = await service();
+  const [staff, a, b, c, d, w] = await Promise.all(["mmtest_to", "mmtest_a", "mmtest_b", "mmtest_c", "mmtest_d", "mmtest_w"].map((n) => user(mm.port, n)));
+  store.mod.setRole(staff.auth.player.id, "moderator", "test");
+  const cup = (await staff.ask({ t: "tournament_create", name: "Friday Cup", maxPlayers: 2, registrationMinutes: 60, maps: ["test-arena"] }, "tournament")).tournament.id;
+  for (const p of [a, b]) await p.ask({ t: "tournament_join", id: cup }, "tournament");
+  await staff.ask({ t: "tournament_start", id: cup }, "tournament");
+  const { match } = await a.next("match_found");
+  for (const p of [a, b]) p.send({ t: "accept", match: match.id });
+  await a.next("match_start");
+  const other = await playRanked(c, d);   // started later
+  a.send({ t: "live_ready", match: match.id });
+  c.send({ t: "live_ready", match: other.id });
+  await pause(50);
+  const { matches } = await w.ask({ t: "live" }, "live");
+  assert.deepEqual(matches.map((m) => [m.id, m.tournament?.name]), [[match.id, "Friday Cup"], [other.id, undefined]]);
+  const watching = await w.ask({ t: "watch", match: match.id }, "watching");
+  assert.equal(watching.info.tournament.name, "Friday Cup");
+  const want = await a.next("live_want");
+  const r = recording(1, 9, false);
+  a.send({ t: "live_feed", match: match.id, feed: want.feed, data: b64(r) });
+  assert.deepEqual(turnsOf((await got(w, "", (t) => turnsOf(t).length === 8)).text), upTo(8));
+  for (const p of [staff, a, b, c, d, w]) p.close();
+  await mm.stop();
+});
