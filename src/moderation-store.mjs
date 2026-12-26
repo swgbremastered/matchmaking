@@ -78,6 +78,15 @@ export class ModerationStore {
     return row ? banView(row) : null;
   }
 
+  // The active ban of a deleted account whose last address this is: a banned player who deletes the account gets no
+  // new one from there while the ban runs.
+  heldBan(ip, now = Date.now()) {
+    const row = this.db.prepare(`SELECT b.*, NULL AS name FROM bans b JOIN players p ON p.id = b.player_id JOIN player_addresses a ON a.player_id = p.id
+      WHERE p.deleted_at IS NOT NULL AND a.ip = ? AND b.lifted_at IS NULL AND (b.ends_at IS NULL OR b.ends_at > ?)
+      ORDER BY b.ends_at IS NULL DESC, b.ends_at DESC LIMIT 1`).get(ip, now);
+    return row ? banView(row) : null;
+  }
+
   // Lifts every active ban on the account (and the address bans made with it); returns how many.
   liftBans(playerId, by, now = Date.now()) {
     return Number(this.db.prepare(`UPDATE bans SET lifted_at = ?, lifted_by = ?

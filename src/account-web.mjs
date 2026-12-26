@@ -19,10 +19,13 @@ import { RECOVERY_CODES, sha256 } from "./account-store.mjs";
 import { MAX_PASSKEYS, Passkeys, passkeyName } from "./passkeys.mjs";
 import { clientIp, cookies, esc, isHttps, listen, readForm, readJson, when } from "./web-util.mjs";
 import { ASSETS, accountPage } from "./account-look.mjs";
+import { normalEmail } from "./mail.mjs";
+import { privacyBody } from "./privacy.mjs";
 
 export const ACCOUNT_DEFAULTS = Object.freeze({
   enabled: false, host: "127.0.0.1", port: 4321, origin: "", secureCookie: "auto", trustProxy: false, sessionDays: 14,
-  freshMinutes: 10, loginPerIpPerMinute: 10, requestsPerMinute: 120, keyFile: "", siteName: "SWGB Remastered", siteUrl: ""
+  freshMinutes: 10, loginPerIpPerMinute: 10, requestsPerMinute: 120, keyFile: "", siteName: "SWGB Remastered", siteUrl: "",
+  operator: "", contact: "", privacyDraft: true, backupDays: 14
 });
 
 // The pages' own headers (the other listeners keep web-util's, which allow no script at all).
@@ -51,6 +54,11 @@ const csrfOf = (token) => createHmac("sha256", token).update("csrf").digest("bas
 
 // What a page says after a change. An address names one of these; it never carries the text itself.
 const NOTES = Object.freeze({
+  reset: "The password is changed and you are signed in. Every other sign-in of this account has ended.",
+  emailsent: "We sent a message to that address. Open the link in it to confirm the address; it works for 24 hours.",
+  emailoff: "The email address is removed.",
+  emailon: "The email address is confirmed.",
+  mailbusy: "Too many messages were asked for; try again in an hour.",
   linked: "The game is signed in. You can go back to it; this page can be closed.",
   password: "The password is changed. Every other sign-in of this account has ended.",
   recovered: "The password is changed and you are signed in. Every other sign-in of this account has ended. That recovery code is used up.",
@@ -64,14 +72,24 @@ const NOTES = Object.freeze({
 });
 
 // Where a sign-in or a confirmation may send the browser afterwards: our own pages only.
-const NEXT = new Set(["/", "/password", "/sessions", "/recovery-codes", "/two-step", "/link"]);
+const NEXT = new Set(["/", "/password", "/sessions", "/recovery-codes", "/two-step", "/link", "/email", "/data", "/delete"]);
 const nextOf = (value) => (NEXT.has(String(value ?? "")) ? String(value) : "/");
 const LINK_TRIES = 10;  // wrong game codes one account may type in a quarter of an hour
 const agoText = (ms) => (ms < 60_000 ? "less than a minute ago" : `${Math.floor(ms / 60_000)} minute${ms < 120_000 ? "" : "s"} ago`);
-const PRE_PATHS = new Set(["/login", "/recover", "/login/step"]);
+const PRE_PATHS = new Set(["/login", "/recover", "/login/step", "/recover/mail"]);
+const LINK_PATHS = new Set(["/reset", "/email/confirm"]);  // where a mailed link leads, signed in or not
+const CONFIRM_MS = 24 * 3_600_000;  // a link that confirms an address
+const RESET_MS = 30 * 60_000;       // a link that resets a password
+const MAILS = Object.freeze({ perAccountPerHour: 3, perHour: 200 });
+// said before a sign-in (fixed words for a code in the address, never the address's own text)
+const PRE_NOTES = Object.freeze({
+  deleted: "The account is deleted.",
+  mailed: "If that account has a confirmed email address, a link is on its way to it. It works for 30 minutes.",
+  confirmed: "The email address is confirmed."
+});
 // the account's own menu, and which entry each page's title belongs to
-const TABS = [["/", "Overview"], ["/link", "Sign in to the game"], ["/password", "Password"], ["/two-step", "Two-step sign-in"], ["/sessions", "Signed in"], ["/recovery-codes", "Recovery codes"]];
-const TAB_OF = { "Your account": "/", "Sign in to the game": "/link", "Password": "/password", "Two-step sign-in": "/two-step", "Where you are signed in": "/sessions", "Recovery codes": "/recovery-codes" };
+const TABS = [["/", "Overview"], ["/link", "Game sign-in"], ["/password", "Password"], ["/two-step", "Two-step sign-in"], ["/sessions", "Signed in"], ["/recovery-codes", "Recovery codes"], ["/email", "Email"], ["/data", "Your data"]];
+const TAB_OF = { "Your account": "/", "Sign in to the game": "/link", "Password": "/password", "Two-step sign-in": "/two-step", "Where you are signed in": "/sessions", "Recovery codes": "/recovery-codes", "Email": "/email", "Your data": "/data", "Delete the account": "/data" };
 const SIGNED_IN_PATHS = new Set(["/confirm", "/recovery-codes/new"]);  // pages of ours that are no place to arrive at
 const API_PATHS = new Set(["/passkeys/sign-in/options", "/passkeys/sign-in/verify", "/passkeys/register/options", "/passkeys/register/verify"]);
 
@@ -134,7 +152,8 @@ class Short {
 }
 
 export class AccountServer {
-  constructor({ mm, config = {}, now = () => Date.now(), log = null }) {
+  constructor({ mm, config = {}, now = () => Date.now(), log = null, mailer = null }) {
+    this.mailer = mailer;              // src/mail.mjs, or anything with send({ to, subject, text }); null: no email
     this.mm = mm;
     this.store = mm.store;
     this.accounts = mm.accounts;
@@ -144,6 +163,8 @@ export class AccountServer {
     this.log = log;
     this.loginLimit = new WindowLimiter({ limit: this.config.loginPerIpPerMinute, windowMs: 60_000, now });
     this.linkTries = new WindowLimiter({ limit: LINK_TRIES, windowMs: 15 * 60_000, now });  // wrong game codes, per account
+    this.mailLimit = new WindowLimiter({ limit: MAILS.perAccountPerHour, windowMs: 3_600_000, now });  // links asked for, per account
+    this.mailTotal = new WindowLimiter({ limit: MAILS.perHour, windowMs: 3_600_000, now });           // and all mail together
     this.requestLimit = new WindowLimiter({ limit: this.config.requestsPerMinute, windowMs: 60_000, now });
     this.steps = new Short(now);       // sha256(step cookie) -> { playerId, name, next, waiting }
     this.challenges = new Short(now);  // who asked -> the passkey challenge they were given
@@ -164,7 +185,7 @@ export class AccountServer {
     this.server.requestTimeout = 15_000;
     this.port = await listen(this.server, this.config.port, this.config.host);
     this.usePasskeys();
-    this.sweepTimer = setInterval(() => [this.loginLimit, this.requestLimit, this.linkTries, this.steps, this.challenges, this.newCodes].forEach((l) => l.sweep()), 60_000);
+    this.sweepTimer = setInterval(() => [this.loginLimit, this.requestLimit, this.linkTries, this.mailLimit, this.mailTotal, this.steps, this.challenges, this.newCodes].forEach((l) => l.sweep()), 60_000);
     this.sweepTimer.unref();
     return this;
   }
@@ -273,14 +294,18 @@ export class AccountServer {
     const pre = cookies(req)[this.cookieName(req, PRE)];
     if (API_PATHS.has(path)) return this.api(req, res, path, s, pre, ip);
     const form = req.method === "POST" ? await readForm(req) : null;
+    if (path === "/privacy" && req.method === "GET") return this.html(req, res, 200, this.page(`Privacy - ${this.config.siteName} account`, privacyBody(this.config, Boolean(this.mailOn))));
+    if (LINK_PATHS.has(path)) return this.mailLink(req, res, path, url, form, pre, ip);
     // before a sign-in
     if (PRE_PATHS.has(path)) {
       if (s) return this.redirect(req, res, "/");
+      if (path === "/recover/mail" && !form) return this.redirect(req, res, "/recover");
       if (path === "/login/step" && !this.step(req)) return this.redirect(req, res, "/login");
       if (form && !(this.madePre(pre) && same(form.csrf, pre))) return this.preForm(req, res, path, { error: "The form expired; try again.", status: 403 });
-      if (!form) return this.preForm(req, res, path, { next: url.searchParams.get("next") });
+      if (!form) return this.preForm(req, res, path, { next: url.searchParams.get("next"), note: PRE_NOTES[url.searchParams.get("done")] ?? "" });
       if (!this.loginLimit.take(ip)) return this.preForm(req, res, path, { error: "Too many tries; wait a minute.", status: 429 });
       if (path === "/login") return this.login(req, res, form, ip);
+      if (path === "/recover/mail") return this.recoverMail(req, res, form, ip);
       return path === "/recover" ? this.recover(req, res, form, ip) : this.loginStep(req, res, form, ip);
     }
     if (!s) {
@@ -296,6 +321,9 @@ export class AccountServer {
     // changes to how the account signs in ask for a fresh sign-in first
     if ((path === "/two-step" || path.startsWith("/two-step/") || path === "/passkeys/rename" || path === "/passkeys/remove" || (path === "/password" && this.accounts.protection(s.playerId).any)) && !s.fresh)
       return this.redirect(req, res, `/confirm?next=${encodeURIComponent(path === "/password" ? path : "/two-step")}`);
+    // so do the email address, the download and the deletion
+    const again = { "POST /email": "/email", "POST /email/remove": "/email", "POST /data/download": "/data", "GET /delete": "/delete", "POST /delete": "/delete" }[`${req.method} ${path}`];
+    if (again && !s.fresh) return this.redirect(req, res, `/confirm?next=${encodeURIComponent(again)}`);
     switch (`${req.method} ${path}`) {
       case "GET /": return this.html(req, res, 200, this.frame(s, "Your account", this.homeBody(s), note));
       case "POST /logout":
@@ -306,6 +334,14 @@ export class AccountServer {
       case "GET /link": return this.linkPage(req, res, s, { note });
       case "POST /link": return this.link(req, res, s, form, ip, false);
       case "POST /link/confirm": return this.link(req, res, s, form, ip, true);
+      case "GET /email": return this.emailPage(req, res, s, { note });
+      case "POST /email": return this.emailSet(req, res, s, form);
+      case "POST /email/resend": return this.emailSet(req, res, s, { address: this.db.email(s.playerId)?.address ?? "" }, true);
+      case "POST /email/remove": return this.emailRemove(req, res, s);
+      case "GET /data": return this.html(req, res, 200, this.frame(s, "Your data", this.dataBody(s), note));
+      case "POST /data/download": return this.download(req, res, s, ip);
+      case "GET /delete": return this.deletePage(req, res, s);
+      case "POST /delete": return this.deleteAccount(req, res, s, form, ip);
       case "GET /password": return this.passwordPage(req, res, s);
       case "POST /password": return this.password(req, res, s, form, ip);
       case "GET /sessions": return this.html(req, res, 200, this.frame(s, "Where you are signed in", this.sessionsBody(s), note));
@@ -323,12 +359,16 @@ export class AccountServer {
       case "POST /two-step/authenticator/remove":
         this.accounts.totpRemove(s.playerId);
         this.accounts.protectionChanged(s.playerId, { keepWeb: s.hash });
+        this.notice(s.playerId, "the authenticator app was removed from the account");
         return this.redirect(req, res, "/two-step?done=totpoff");
       case "POST /passkeys/rename":
         this.db.renamePasskey(s.playerId, Number(form.id), passkeyName(form.name));
         return this.redirect(req, res, "/two-step?done=renamed");
       case "POST /passkeys/remove":
-        if (this.db.removePasskey(s.playerId, Number(form.id))) this.accounts.protectionChanged(s.playerId, { keepWeb: s.hash });
+        if (this.db.removePasskey(s.playerId, Number(form.id))) {
+          this.accounts.protectionChanged(s.playerId, { keepWeb: s.hash });
+          this.notice(s.playerId, "a passkey was removed from the account");
+        }
         this.log?.event("info", "passkey_removed", { player: s.player.name });
         return this.redirect(req, res, "/two-step?done=passkeyoff");
       default: throw new HttpError(404, "Not found.");
@@ -364,13 +404,13 @@ export class AccountServer {
 
   // The forms before a sign-in (the sign-in itself, its second step, a lost password), each with a fresh CSRF token
   // in the form and in a cookie.
-  preForm(req, res, path, { error = "", status = 200, next = "" } = {}) {
+  preForm(req, res, path, { error = "", status = 200, next = "", note = "" } = {}) {
     // The token this browser already has stays in use (a second tab, or a reload, must not make the first form
     // stale); only a token this server made is kept.
     const had = cookies(req)[this.cookieName(req, PRE)];
     const csrf = this.madePre(had) ? had : this.newPre();
     const hidden = `<input type="hidden" name="csrf" value="${csrf}">`;
-    const bad = error ? `<p class="bad">${esc(error)}</p>` : "";
+    const bad = `${note ? `<p>${esc(note)}</p>` : ""}${error ? `<p class="bad">${esc(error)}</p>` : ""}`;
     let title = "Sign in";
     let body;
     if (path === "/login") {
@@ -404,8 +444,12 @@ ${p.passkeys ? `<p>${this.passkeyButton("sign-in", csrf, "Use a passkey", pendin
 <label>New password<br><input name="password" type="password" autocomplete="new-password" required></label>
 <label>New password again<br><input name="again" type="password" autocomplete="new-password" required></label>
 <button>Set the new password</button></form>
+${this.mailOn ? `<h2>Or by email</h2><p>If you gave the account an email address and confirmed it, we send a link to it.</p>
+<form method="post" action="/recover/mail">${hidden}
+<label>Account name<br><input name="name" autocomplete="username" required maxlength="64"></label>
+<button>Send me a link</button></form>` : ""}
 <p><a href="/login">Back to signing in</a></p>
-<p class="muted">Without a recovery code we cannot tell that an account is yours, so we cannot reset its password.</p></div>`;
+<p class="muted">Without a recovery code${this.mailOn ? " or a confirmed email address" : ""} we cannot tell that an account is yours, so we cannot reset its password.</p></div>`;
     }
     this.html(req, res, status, this.page(`${title} - ${this.config.siteName} account`, `${body}${this.passkeys ? SCRIPT_TAG : ""}`), { "set-cookie": this.cookie(req, PRE, csrf, 900) });
   }
@@ -452,11 +496,14 @@ ${p.passkeys ? `<p>${this.passkeyButton("sign-in", csrf, "Use a passkey", pendin
   // The sign-in is whole: a waiting new password is put in place, the browser gets its session.
   signedIn(req, res, pending, method, ip, answer = null) {
     if (pending.key) this.steps.delete(pending.key);
-    if (pending.waiting) this.accounts.finishRecovery(pending.playerId, pending.waiting);
+    if (pending.waiting) {
+      this.accounts.finishRecovery(pending.playerId, pending.waiting);
+      this.notice(pending.playerId, "the password of the account was changed");
+    }
     if (pending.name) this.accounts.signedIn(pending.name);
     this.log?.event("info", "account_login", { player: this.store.player(pending.playerId)?.name, ip, method });
-    const next = pending.waiting ? "/?done=recovered" : pending.next;
-    const headers = { "set-cookie": this.open(req, pending.playerId, pending.waiting ? `recovery code, ${method}` : method) };
+    const next = pending.waiting ? `/?done=${pending.how ? "reset" : "recovered"}` : pending.next;
+    const headers = { "set-cookie": this.open(req, pending.playerId, pending.waiting ? `${pending.how ?? "recovery code"}, ${method}` : method) };
     return answer ? answer(next, headers) : this.redirect(req, res, next, headers);
   }
 
@@ -522,6 +569,8 @@ ${p.passkeys ? `<p>${this.passkeyButton("sign-in", csrf, "Use a passkey", pendin
           await this.passkeys.register(s.player, body.response, challenge, body.name);
           this.log?.event("info", "passkey_added", { player: s.player.name });
           const codes = this.accounts.protectionChanged(s.playerId, { keepWeb: s.hash, added: true });
+    this.notice(s.playerId, "an authenticator app was added to the account");
+          this.notice(s.playerId, "a passkey was added to the account");
           if (codes) this.newCodes.set(s.hash, codes, CODES_MS);
           return this.json(req, res, 200, { next: codes ? "/recovery-codes/new" : "/two-step?done=passkey" });
         }
@@ -617,6 +666,184 @@ it would let them play as you. Nobody from the team will ever ask you to type a 
     return this.linkPage(req, res, s, { error: `The game was not signed in: ${result.refused}.`, status: 403 });
   }
 
+  // ---- email: the address, the links, the notices ------------------------------------------------------------------
+  // Mail needs a mail service and the pages' own address (a link has to lead somewhere).
+  get mailOn() {
+    return Boolean(this.mailer && this.config.origin);
+  }
+
+  // Sends without making anyone wait (and without telling the page whether it worked). false: over the limits.
+  mail(to, subject, lines, limitKey = null) {
+    if (!this.mailOn || !to) return false;
+    if (limitKey !== null && !this.mailLimit.take(limitKey)) return false;
+    if (!this.mailTotal.take("all")) return false;
+    const text = [...lines, "", `${this.config.siteName} account pages: ${this.config.origin}`].join("\n");
+    Promise.resolve().then(() => this.mailer.send({ to, subject, text })).then(
+      () => this.log?.event("info", "mail_sent", { subject }),
+      (error) => this.log?.event("error", "mail_failed", { subject, error: error.message }));
+    return true;
+  }
+
+  // A notice of a change, to the account's confirmed address (taken before the change, where the change removes it).
+  notice(playerId, what, address = null) {
+    const to = address ?? this.confirmedEmail(playerId);
+    const name = this.store.player(playerId)?.name ?? "";
+    this.mail(to, `Your ${this.config.siteName} account: ${what}`, [`Hello${name ? ` ${name}` : ""},`, "", `${what[0].toUpperCase()}${what.slice(1)}.`, "",
+      "If this was you, there is nothing to do.", "If it was not you, sign in, change your password and look at where the account is signed in."]);
+  }
+
+  confirmedEmail(playerId) {
+    const e = this.db.email(playerId);
+    return e?.confirmed ? e.address : null;
+  }
+
+  emailPage(req, res, s, { note = "", error = "", status = 200 } = {}) {
+    const e = this.db.email(s.playerId);
+    const body = !this.mailOn
+      ? `<section><h2>Email</h2><p>Email is not set up on this server. A lost password can be reset with a recovery code.</p></section>`
+      : `<section><h2>Email address</h2>${error ? `<p class="bad">${esc(error)}</p>` : ""}
+<p>For a lost password and for notices about your account's security: nothing else is sent, and nobody sees the address.</p>
+${e ? `<p><b>${esc(e.address)}</b>: ${e.confirmed ? "confirmed." : "not confirmed yet. Open the link in the message we sent; until then the address is not used."}</p>
+<form class="inline" method="post" action="/email/remove">${this.csrf(s)}<button>Remove the address</button></form>
+${e.confirmed ? "" : `<form class="inline" method="post" action="/email/resend">${this.csrf(s)}<button>Send the message again</button></form>`}` : "<p>No address yet.</p>"}
+<form class="stack" method="post" action="/email">${this.csrf(s)}
+<label>${e ? "A different address" : "Email address"}<br><input name="address" type="email" autocomplete="email" required maxlength="254"></label>
+<button>${e ? "Change the address" : "Add the address"}</button></form>
+<p class="muted">A link sent to this address can set a new password. It never switches off two-step sign-in.</p></section>`;
+    this.html(req, res, status, this.frame(s, "Email", body, note, note === NOTES.mailbusy));
+  }
+
+  emailSet(req, res, s, form, again = false) {
+    if (!this.mailOn) throw new HttpError(400, "Email is not set up on this server.");
+    const address = normalEmail(form.address);
+    if (!address) return this.emailPage(req, res, s, { error: "That does not look like an email address.", status: 400 });
+    if (this.mailLimit.blocked(s.playerId)) return this.redirect(req, res, "/email?done=mailbusy");
+    const old = this.confirmedEmail(s.playerId);
+    if (!again) {
+      if (old && old !== address) this.notice(s.playerId, "the email address of the account was changed", old);
+      this.db.setEmail(s.playerId, address, this.now());
+    } else if (old) return this.redirect(req, res, "/email");
+    const token = this.db.newMailToken(s.playerId, "confirm", address, this.now(), CONFIRM_MS);
+    this.mail(address, `Confirm your email address for ${this.config.siteName}`, [`Hello ${s.player.name},`, "",
+      `this address was added to the ${this.config.siteName} account ${s.player.name}. To confirm it, open:`, "", `${this.config.origin}/email/confirm?t=${token}`, "",
+      "The link works for 24 hours. If this was not you, ignore this message: the address is not used unless it is confirmed."], s.playerId);
+    this.log?.event("info", "email_set", { player: s.player.name });
+    return this.redirect(req, res, "/email?done=emailsent");
+  }
+
+  emailRemove(req, res, s) {
+    const old = this.confirmedEmail(s.playerId);
+    if (this.db.removeEmail(s.playerId)) {
+      if (old) this.notice(s.playerId, "the email address of the account was removed", old);
+      this.log?.event("info", "email_removed", { player: s.player.name });
+    }
+    return this.redirect(req, res, "/email?done=emailoff");
+  }
+
+  // "Send me a link": the same answer whether or not there is such an account, an address, or room under the limits.
+  recoverMail(req, res, form, ip) {
+    if (!this.mailOn) throw new HttpError(404, "Email is not set up on this server.");
+    const name = String(form.name ?? "").slice(0, 64);
+    const player = this.store.playerByName(name);
+    const address = player ? this.confirmedEmail(player.id) : null;
+    if (address) {
+      const token = this.db.newMailToken(player.id, "reset", address, this.now(), RESET_MS);
+      const sent = this.mail(address, `Reset the password of your ${this.config.siteName} account`, [`Hello ${player.name},`, "",
+        `a new password was asked for the ${this.config.siteName} account ${player.name}. To set one, open:`, "", `${this.config.origin}/reset?t=${token}`, "",
+        "The link works once, for 30 minutes. If the account has two-step sign-in, that is still asked for.",
+        "If you did not ask for this, ignore this message: your password stays as it is."], `reset:${player.id}`);
+      this.log?.event("info", "reset_mail", { player: player.name, ip, sent });
+    } else this.log?.event("info", "reset_mail", { name, ip, sent: false });
+    return this.redirect(req, res, "/recover?done=mailed");
+  }
+
+  // Where a mailed link leads: /email/confirm?t=… and /reset?t=…. The page that opens only shows a form; the token
+  // is used when that form is sent (a mail service that opens links to look at them must not use one up), and it
+  // travels on in the form, not in an address.
+  mailLink(req, res, path, url, form, pre, ip) {
+    const kind = path === "/reset" ? "reset" : "confirm";
+    const token = String((form ? form.t : url.searchParams.get("t")) ?? "");
+    const had = this.madePre(pre) ? pre : this.newPre();
+    const show = (body, status = 200) => this.html(req, res, status, this.page(`${kind === "reset" ? "A new password" : "Confirm your address"} - ${this.config.siteName} account`,
+      `<div class="login">${body}</div>`), { "set-cookie": this.cookie(req, PRE, had, 900) });
+    const dead = () => show(`<h1>That link does not work</h1><p>It may be used up, too old, or replaced by a newer one.</p>
+<p><a href="${kind === "reset" ? "/recover" : "/email"}">${kind === "reset" ? "Ask for a new link" : "To the email page"}</a></p>`, 404);
+    if (form && !(this.madePre(pre) && same(form.csrf, pre))) return show(`<h1>The form expired</h1><p>Open the link from the message again.</p>`, 403);
+    if (form && !this.loginLimit.take(ip)) return show(`<h1>Too many tries</h1><p>Wait a minute, then open the link again.</p>`, 429);
+    const found = this.db.mailToken(token, kind, this.now());
+    if (!found) return dead();
+    const hidden = `<input type="hidden" name="csrf" value="${had}"><input type="hidden" name="t" value="${esc(token)}">`;
+    const name = esc(this.store.player(found.playerId)?.name ?? "");
+    if (kind === "confirm") {
+      if (!form) return show(`<h1>Confirm your address</h1><p>Use <b>${esc(found.address)}</b> for the account <b>${name}</b>?</p>
+<form method="post" action="/email/confirm">${hidden}<button>Confirm the address</button></form>`);
+      const used = this.db.useMailToken(token, "confirm", this.now());
+      if (!used || !this.db.confirmEmail(used.playerId, used.address, this.now())) return dead();
+      this.log?.event("info", "email_confirmed", { player: this.store.player(used.playerId)?.name });
+      return this.redirect(req, res, this.session(req)?.playerId === used.playerId ? "/email?done=emailon" : "/login?done=confirmed");
+    }
+    const { passwordMin } = this.store.rules;
+    const ask = (error = "", status = 200) => show(`<h1>A new password</h1>${error ? `<p class="bad">${esc(error)}</p>` : ""}<p>For the account <b>${name}</b>.</p>
+<form method="post" action="/reset">${hidden}
+<label>New password (at least ${passwordMin} characters)<br><input name="password" type="password" autocomplete="new-password" required></label>
+<label>New password again<br><input name="again" type="password" autocomplete="new-password" required></label>
+<button>Set the new password</button></form>`, status);
+    if (!form) return ask();
+    if (form.password !== form.again) return ask("The two new passwords are not the same.", 400);
+    let r;
+    try {
+      r = this.accounts.resetByMail(token, form.password);
+    } catch (error) {
+      if (!(error instanceof AuthError)) throw error;
+      this.log?.event("warn", "account_reset_refused", { ip, reason: error.reason });
+      return error.reason === "bad_new_password" ? ask(`${error.message}.`, 400) : dead();
+    }
+    // the link stood for the password; an account with two-step sign-in still owes its second step
+    if (r.waiting) return this.startStep(req, res, { playerId: r.playerId, name: r.name, next: "/", waiting: r.waiting, how: "email link" });
+    this.notice(r.playerId, "the password of the account was changed");
+    return this.redirect(req, res, "/?done=reset", { "set-cookie": this.open(req, r.playerId, "email link") });
+  }
+
+  // ---- your data, and the end of the account ------------------------------------------------------------------------
+  dataBody(s) {
+    return `<section><h2>Download your data</h2>
+<p>One file with everything this service keeps about your account: the account itself, your games and ratings, friends, messages, where it is signed in, and what moderators decided about it.</p>
+<form method="post" action="/data/download">${this.csrf(s)}<button>Download my data</button></form>
+<p class="muted">The file holds your messages and network addresses: keep it to yourself. What is kept and for how long: <a href="/privacy">privacy</a>.</p></section>
+<section><h2>Delete the account</h2><p>Removes the account and what belongs to it, for good.</p><p><a href="/delete">Delete this account</a></p></section>`;
+  }
+
+  download(req, res, s, ip) {
+    const data = this.store.data.export(s.playerId, this.now());
+    this.log?.event("info", "account_download", { player: s.player.name, ip });
+    res.writeHead(200, this.headers(req, { "content-type": "application/json; charset=utf-8",
+      "content-disposition": `attachment; filename="${s.player.name.replace(/[^A-Za-z0-9_.-]/g, "_")}-account-data.json"` })).end(JSON.stringify(data, null, 2));
+  }
+
+  deletePage(req, res, s, error = "", status = 200) {
+    const banned = Boolean(this.store.mod.activeBan({ playerId: s.playerId }, this.now()));
+    this.html(req, res, status, this.frame(s, "Delete the account", `<section><h2>Delete the account ${esc(s.player.name)}</h2>${error ? `<p class="bad">${esc(error)}</p>` : ""}
+<p><b>This cannot be undone.</b></p>
+<p>Removed at once: your ratings and season records, friends, messages, the email address, passkeys and every sign-in, entries in tournaments that have not begun, and the replays you uploaded.</p>
+<p>Kept: the games you played stay in the other players' histories, with "Deleted player" in place of your name. Copies in backups go when the backups run out (${Number(this.config.backupDays)} days).</p>
+<p>The name ${esc(s.player.name)} stays reserved for 90 days; after that anyone can take it.</p>
+${banned ? "<p><b>This account is banned.</b> Its name and last network address are kept until the ban ends, so that a new account is no way around it; everything else is removed now.</p>" : ""}
+<form class="stack" method="post" action="/delete">${this.csrf(s)}
+<label>To go on, type the account's name<br><input name="name" autocomplete="off" required maxlength="64"></label>
+<button>Delete this account for good</button></form>
+<p><a href="/data">No, keep it</a></p></section>`));
+  }
+
+  deleteAccount(req, res, s, form, ip) {
+    if (String(form.name ?? "").trim().toLowerCase() !== s.player.name.toLowerCase()) return this.deletePage(req, res, s, "That is not this account's name.", 400);
+    const address = this.confirmedEmail(s.playerId);
+    if (address) this.mail(address, `Your ${this.config.siteName} account was deleted`, [`Hello ${s.player.name},`, "", `the ${this.config.siteName} account ${s.player.name} was deleted, as asked on the account pages.`,
+      "This is the last message to this address; it is no longer kept."]);
+    this.accounts.deleteAccount(s.playerId);
+    this.log?.event("info", "account_deleted_page", { ip });
+    return this.redirect(req, res, "/login?done=deleted", { "set-cookie": this.cookie(req, SESSION, "", 0) });
+  }
+
   // ---- pages ------------------------------------------------------------------------------------------------------
   page(title, body, tabs = "") {
     return accountPage(title, body, { siteName: this.config.siteName, siteUrl: this.config.siteUrl, tabs });
@@ -639,13 +866,16 @@ it would let them play as you. Nobody from the team will ever ask you to type a 
     const web = this.db.webSessions(s.playerId, this.now()).length;
     const game = this.db.gameSessions(s.playerId, Date.now()).length;
     const p = this.accounts.protection(s.playerId);
+    const email = this.db.email(s.playerId);
     const has = [p.totp ? "an authenticator app" : "", p.passkeys ? `${p.passkeys} passkey${p.passkeys === 1 ? "" : "s"}` : ""].filter(Boolean).join(" and ");
     return `<section><h2>${esc(s.player.name)}</h2><p>This is the account you play online with.</p></section>
 <section><h2>Password</h2><p><a href="/password">Change the password</a></p></section>
 <section><h2>Two-step sign-in</h2><p>${p.any ? `On: ${has}.` : "Off: the password alone signs in."} <a href="/two-step">${p.any ? "Change it" : "Add an authenticator app or a passkey"}</a></p></section>
 <section><h2>Recovery codes</h2><p>${left ? `${left} of ${RECOVERY_CODES} codes are unused.` : "You have no recovery codes. <b>Without one, a lost password cannot be reset.</b>"}
 <a href="/recovery-codes">${left ? "See or replace them" : "Make recovery codes"}</a></p></section>
-<section><h2>Where you are signed in</h2><p>${web} browser${web === 1 ? "" : "s"} and ${game} game sign-in${game === 1 ? "" : "s"}. <a href="/sessions">See them</a></p></section>`;
+<section><h2>Where you are signed in</h2><p>${web} browser${web === 1 ? "" : "s"} and ${game} game sign-in${game === 1 ? "" : "s"}. <a href="/sessions">See them</a></p></section>
+${this.mailOn ? `<section><h2>Email</h2><p>${email ? `${esc(email.address)}${email.confirmed ? "" : " (not confirmed yet)"}.` : "No address: a lost password can then only be reset with a recovery code."} <a href="/email">${email ? "Change it" : "Add an address"}</a></p></section>` : ""}
+<section><h2>Your data</h2><p><a href="/data">Download what we keep, or delete the account</a></p></section>`;
   }
 
   passwordPage(req, res, s, error = "", status = 200) {
@@ -676,6 +906,7 @@ it would let them play as you. Nobody from the team will ever ask you to type a 
       return this.passwordPage(req, res, s, `${error.message}.`, 400);
     }
     this.accounts.changePassword(s.playerId, form.password);
+    this.notice(s.playerId, "the password of the account was changed");
     return this.redirect(req, res, "/?done=password", { "set-cookie": this.open(req, s.playerId, s.method) });
   }
 

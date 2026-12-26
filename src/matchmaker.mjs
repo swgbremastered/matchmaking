@@ -174,6 +174,8 @@ export class Matchmaker {
     }
     this.store.deleteExpiredSessions(t);
     this.store.acct.sweep(t);
+    const finished = this.store.data.sweep(t);  // deleted accounts whose ban has ended lose their name and address now
+    if (finished) this.log.event("info", "deletions_finished", { count: finished });
     this.accounts.sweep();
     this.browserLogins.sweep();
     for (const l of [this.loginIpLimit, this.registerIpLimit, this.loginFailures, this.messageRate, this.chatRate, this.udpRate,
@@ -407,7 +409,7 @@ export class Matchmaker {
       case "register":
       case "login":
       case "resume": {
-        if (m.t === "register") this.moderation.checkAddress(conn.ip);
+        if (m.t === "register") this.moderation.checkRegister(conn.ip);
         return this.completeLogin(conn, this.authenticate(conn, m), m.t);
       }
       case "browser_login": return this.browserLoginAsk(conn);

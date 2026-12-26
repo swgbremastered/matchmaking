@@ -8,6 +8,7 @@ import { CASUAL_POOLS, POOLS, isCasualPool } from "./rating-pool.mjs";
 import { START_RATING, divisionForRating, ffaRatingChanges, teamRatingChange } from "./elo.mjs";
 import { ModerationStore } from "./moderation-store.mjs";
 import { AccountStore } from "./account-store.mjs";
+import { AccountData } from "./account-data.mjs";
 
 const SESSION_MS = 30 * 24 * 60 * 60 * 1000;
 // The account rules (config "accounts"); a Store made without them keeps these.
@@ -54,6 +55,7 @@ export class Store {
     if (!columns.has("week")) this.db.exec("ALTER TABLE matches ADD COLUMN week TEXT");
     this.mod = new ModerationStore(this.db);
     this.acct = new AccountStore(this.db);
+    this.data = new AccountData(this.db);  // the download and the deletion; adds players.deleted_at
   }
 
   close() {
@@ -78,12 +80,13 @@ export class Store {
   }
 
   accountCount() {
-    return this.db.prepare("SELECT COUNT(*) AS n FROM players").get().n;
+    return this.db.prepare("SELECT COUNT(*) AS n FROM players WHERE deleted_at IS NULL").get().n;
   }
 
   register(name, password) {
     this.checkName(name);
-    if (this.db.prepare("SELECT 1 FROM players WHERE name = ?").get(name)) throw new Error("that name is taken");
+    // (a deleted account's name stays reserved for a while, and reads as taken)
+    if (this.db.prepare("SELECT 1 FROM players WHERE name = ?").get(name) || this.data.nameReserved(name, Date.now())) throw new Error("that name is taken");
     this.checkPassword(password);
     if (this.rules.maxAccounts && this.accountCount() >= this.rules.maxAccounts) throw new Error("the service takes no new accounts at the moment");
     const salt = randomBytes(16).toString("hex");
@@ -96,7 +99,7 @@ export class Store {
 
   login(name, password) {
     if (typeof password !== "string" || password.length > this.rules.passwordMax) throw new Error("wrong name or password");
-    const row = this.db.prepare("SELECT id, pw_salt, pw_hash FROM players WHERE name = ?").get(String(name ?? ""));
+    const row = this.db.prepare("SELECT id, pw_salt, pw_hash FROM players WHERE name = ? AND deleted_at IS NULL").get(String(name ?? ""));
     const given = Buffer.from(hashPassword(String(password ?? ""), row?.pw_salt ?? "x"), "hex");
     if (!row || !timingSafeEqual(given, Buffer.from(row.pw_hash, "hex"))) throw new Error("wrong name or password");
     return this.openSession(row.id);
@@ -105,7 +108,7 @@ export class Store {
   // The password check alone, without a game session (the admin dashboard's log-in): the player's id.
   verifyPassword(name, password) {
     if (typeof password !== "string" || password.length > this.rules.passwordMax) throw new Error("wrong name or password");
-    const row = this.db.prepare("SELECT id, pw_salt, pw_hash FROM players WHERE name = ?").get(String(name ?? ""));
+    const row = this.db.prepare("SELECT id, pw_salt, pw_hash FROM players WHERE name = ? AND deleted_at IS NULL").get(String(name ?? ""));
     const given = Buffer.from(hashPassword(password, row?.pw_salt ?? "x"), "hex");
     if (!row || !timingSafeEqual(given, Buffer.from(row.pw_hash, "hex"))) throw new Error("wrong name or password");
     return row.id;
@@ -147,7 +150,7 @@ export class Store {
   }
 
   playerByName(name) {
-    const row = this.db.prepare("SELECT id FROM players WHERE name = ?").get(String(name ?? ""));
+    const row = this.db.prepare("SELECT id FROM players WHERE name = ? AND deleted_at IS NULL").get(String(name ?? ""));  // a deleted account is nobody
     return row ? this.player(row.id) : null;
   }
 

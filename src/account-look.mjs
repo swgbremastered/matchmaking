@@ -64,7 +64,8 @@ form.inline{display:inline-flex;flex-wrap:wrap;align-items:center;gap:.5rem;marg
 form.stack{display:grid;gap:.9rem;max-width:24rem}
 code.codes{display:block;white-space:pre;font:1.05rem/1.8 ui-monospace,Consolas,monospace}code.key{font:1.1rem/1.6 ui-monospace,Consolas,monospace;letter-spacing:.08em}
 ol{padding-left:1.3rem}li{margin:.4rem 0}
-.site-footer{border-top:1px solid var(--line);background:#0b131f;color:var(--muted);font-size:.9rem;padding:1rem 0}
+.site-footer{border-top:1px solid var(--line);background:#0b131f;color:var(--muted);font-size:.9rem;padding:1rem 0}.site-footer a{color:var(--muted)}
+.prose{max-width:48rem}.prose h2{margin-top:1.4em}.prose li{margin:.3rem 0}
 @media (max-width:56rem){.header-inner{display:block;padding:.95rem 0 .5rem}.menu{margin-top:.8rem;gap:.3rem 1rem}.menu a{font-size:.95rem}}`;
 
 // One page. `tabs` is the row under the header (the account's own menu), `siteUrl` where the website is.
@@ -76,5 +77,5 @@ export function accountPage(title, body, { siteName = "", siteUrl = "", tabs = "
 <body><header class="site-header"><div class="wrap header-inner"><a class="brand" href="${esc(siteUrl || "/")}" aria-label="${esc(siteName)} home">${brand}</a>
 <nav class="menu" aria-label="Main navigation">${menu}<a href="/" class="menu-account" aria-current="page">Account</a></nav></div></header>
 ${tabs ? `<div class="wrap tabs">${tabs}</div>` : ""}<main class="wrap">${body}</main>
-<footer class="site-footer"><div class="wrap">${esc(siteName)} account: the account you play online with.</div></footer></body></html>`;
+<footer class="site-footer"><div class="wrap">${esc(siteName)} account: the account you play online with. <a href="/privacy">Privacy</a></div></footer></body></html>`;
 }

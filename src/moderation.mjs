@@ -83,6 +83,13 @@ export class Moderation {
     if (ban) throw banRefusal(ban);
   }
 
+  // A new account: not from a banned address, nor from the last address of a banned player who deleted the account.
+  checkRegister(ip) {
+    this.checkAddress(ip);
+    const ban = ip ? this.db.heldBan(ip, this.now()) : null;
+    if (ban) throw banRefusal(ban);
+  }
+
   // An address ban keeps out every account from that address but the staff's (who may share it).
   checkLogin(playerId, ip) {
     const ban = this.db.activeBan({ playerId }, this.now())

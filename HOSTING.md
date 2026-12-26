@@ -234,6 +234,26 @@ their apps up again. Do not put it in `/data`.
 `https://example.com`): the pages then carry the website's menu and link back to it. The website needs a link of its
 own to the account pages; that is a change to the website, not to this server.
 
+**Email (optional).** For lost passwords and security notices the server needs a mail service that may send from
+your domain: a mailbox at your mail host, or a sending service. In the config's `account`:
+
+```json
+"mail": { "host": "smtp.example.com", "port": 587, "security": "starttls", "user": "accounts@example.com",
+          "passwordFile": "/keys/mail.password", "from": "accounts@example.com" }
+```
+
+The password is not in the config: put it in a file next to the account key (`/opt/swgb/keys/mail.password`, mode
+600, owner 1000) or in the environment variable `SWGB_MM_MAIL_PASSWORD`. Port 587 with `"starttls"` or port 465 with
+`"tls"`. Mail also needs `account.origin` (the links lead there). So that the messages arrive, the domain's DNS has to
+allow the service to send for it (SPF and DKIM records, as the mail service's own instructions say). To try it: add
+an address on the account pages' Email page and see whether the confirmation arrives; a failure is in the log as
+`mail_failed`.
+
+**The privacy page** (`/privacy`) is a draft: it says so on the page. Set `"operator"` (who runs the service) and
+`"contact"` (where privacy questions go), read the page, have someone who knows the law read it if you can, and then
+set `"privacyDraft": false`. `"backupDays"` is the number of days the page names for backups; keep it equal to what
+the backup job below really keeps.
+
 **Passkeys and the name.** Passkeys are made for the host name in `account.origin` and work on no other. Decide the
 name before players add passkeys; changing it later makes all of them useless.
 

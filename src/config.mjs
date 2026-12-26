@@ -91,6 +91,18 @@ export const DEFAULTS = Object.freeze({
     siteName: "SWGB Remastered",   // the name on the pages, in authenticator apps and in passkey prompts
     siteUrl: "",                   // the website's address, e.g. https://example.com: the pages' header then shows the
                                    // website's menu and links back to it. Empty: no menu
+    operator: "",                  // who runs the service, named on the privacy page (a person or an organisation)
+    contact: "",                   // how to reach them about privacy (an email address or a web address), on that page
+    privacyDraft: true,            // the privacy page says it is a draft until someone who may decide has read it
+    backupDays: 14,                // how long database backups are kept (HOSTING.md), as the pages tell players
+    mail: {                        // email for lost passwords and notices; needs origin. Empty host: no email
+      host: "",                    // the mail service (SMTP)
+      port: 587,
+      security: "starttls",        // "starttls" (port 587) or "tls" (port 465); "none" only for a service on this machine
+      user: "",                    // its user name; the password comes from passwordFile or the environment's
+      passwordFile: "",            // SWGB_MM_MAIL_PASSWORD; there is no password option here on purpose
+      from: ""                     // the sender's address, one the service may send from
+    },
     secureCookie: "auto",          // as admin.secureCookie
     trustProxy: false,             // behind a reverse proxy on the same host: take X-Forwarded-For / -Proto from it
     sessionDays: 14,               // a browser stays signed in this long
@@ -204,6 +216,14 @@ export function validate(c) {
   if (!(c.account.freshMinutes > 0)) throw new Error("account.freshMinutes must be above 0");
   if (typeof c.account.keyFile !== "string") throw new Error("account.keyFile is a file name");
   if (typeof c.account.siteName !== "string" || !c.account.siteName.trim() || c.account.siteName.length > 40) throw new Error("account.siteName is 1 to 40 characters");
+  for (const key of ["operator", "contact"]) if (typeof c.account[key] !== "string" || c.account[key].length > 200) throw new Error(`account.${key} is a short text`);
+  if (!(c.account.backupDays >= 0)) throw new Error("account.backupDays is a number of days");
+  const mail = c.account.mail;
+  if (mail.host) {
+    if (!["tls", "starttls", "none"].includes(mail.security)) throw new Error('account.mail.security is "tls", "starttls" or "none"');
+    if (!/^[^\s@]+@[^\s@]+$/.test(mail.from)) throw new Error("account.mail.from is the sender's email address");
+    if (!(Number.isInteger(mail.port) && mail.port > 0 && mail.port < 65536)) throw new Error("account.mail.port is a port number");
+  }
   if (c.account.siteUrl) {
     let u = null;
     try {

@@ -18,6 +18,7 @@ import { grantConfigAdmins } from "./moderation.mjs";
 import { AdminServer } from "./admin-web.mjs";
 import { PublicWeb } from "./public-web.mjs";
 import { AccountServer } from "./account-web.mjs";
+import { Mailer } from "./mail.mjs";
 import { readKey } from "./totp.mjs";
 import { DiscordNotifier } from "./discord.mjs";
 
@@ -86,7 +87,15 @@ if (c.web.enabled) {
 let account = null;
 if (c.account.enabled) {
   try {
-    account = await new AccountServer({ mm, config: c.account, log }).start();
+    // email (lost passwords, notices): the mail service's password comes from a file or the environment, never the config
+    let mailer = null;
+    const m = c.account.mail;
+    if (m.host) {
+      const password = m.passwordFile ? readFileSync(m.passwordFile, "utf8").trim() : (process.env.SWGB_MM_MAIL_PASSWORD ?? "");
+      mailer = new Mailer({ host: m.host, port: m.port, security: m.security, user: m.user, password, from: m.from, name: c.account.siteName });
+      if (!c.account.origin) log.event("warn", "mail_off", { reason: "account.origin is not set: a mailed link would lead nowhere" });
+    }
+    account = await new AccountServer({ mm, config: c.account, log, mailer }).start();
     log.event("info", "account_listening", { host: c.account.host, port: account.port, origin: c.account.origin || null });
   } catch (error) {
     account = null;

@@ -283,6 +283,9 @@ only). A player signs in with the account's own name and password; accounts are 
   wrong password and for a name nobody has.
 - `/two-step`: the authenticator app and the passkeys (add, name, remove).
 - `/link`: the code a game shows after "Sign in with browser" (below).
+- `/email`: an email address for a lost password and for notices (only with a mail service; below).
+- `/data`, `/delete`: download everything kept about the account; delete the account (below).
+- `/privacy`: what is kept, why and for how long. Open to everyone. A draft until `account.privacyDraft` is `false`.
 - `/password`: a new password, with the current one. It ends every other sign-in of the account: the other browsers,
   the game's kept sessions, the game connection that is open (it gets `signed_out {reason}` and is closed) and the
   admin dashboard's.
@@ -363,6 +366,56 @@ keeps its SHA-256 only (`web_sessions`), so a restart signs nobody out, and a co
 token. Every form carries a CSRF token; a POST whose `Origin` or `Sec-Fetch-Site` says it came from elsewhere is
 refused. Recovery codes are kept as hashes (`recovery_codes`). `game_session_info` keeps when and from where each game
 session was opened, for the list. All three tables are new ones.
+
+### Email
+
+Optional twice over: the server needs a mail service (`account.mail`) and the pages' address (`account.origin`), and a
+player needs to give an address. Without a mail service none of this shows.
+
+- A player adds an address on `/email` (after a fresh sign-in). It counts only once confirmed: a message with a link
+  goes to it, the link opens a page with one button, and pressing it confirms. The address is used for a lost password
+  and for notices about the account's security (password, two-step sign-in, address changed; account deleted), and is
+  shown to nobody.
+- A lost password: `/recover` takes the account's name and answers the same whether or not there is such an account,
+  whether or not it has an address. A link goes to the confirmed address: good once, for 30 minutes; a newer one
+  replaces an older; three an hour per account.
+- **The link stands for the password only.** On an account with two-step sign-in the second step is still asked for
+  before the new password is put in place, and two-step sign-in stays on.
+- A link's token is random, kept as its hash (`mail_tokens`), and used up when the page's form is sent, not when the
+  link is opened (mail services open links to look at them). The token is the one thing these pages take from an
+  address; it goes on in the form.
+- Mail is sent by a small SMTP client of our own (`src/mail.mjs`), over TLS or STARTTLS with the certificate checked;
+  without encryption only to a service on the same machine, and then without a password. It refuses to go on in the
+  clear when a service does not offer STARTTLS. An address that could name more than one mailbox or add a header is
+  refused. 200 messages an hour in all.
+
+### Your data, and deleting an account
+
+`/data` gives one JSON file with everything kept about the account (after a fresh sign-in): the account, email,
+sign-ins with their addresses, ratings, season records, matches, tournaments, friends, direct messages, replays
+uploaded, bans, mutes and reports filed. Secrets are not in it: the password's hash, token hashes, passkey keys, the
+authenticator's setup key.
+
+`/delete` (a fresh sign-in, and the account's name typed) removes the account (`src/account-data.mjs`):
+
+- **Removed at once**: ratings, season records, friends, direct messages (sent and received), the email address,
+  passkeys, the authenticator, recovery codes, every sign-in, the role, mutes, past bans, reports about the player,
+  replays the player uploaded, entries in tournaments that have not begun, the last network address. The game
+  connection, the party, the queue and the lobby are left first.
+- **Kept, without the name**: finished matches stay for the other players. The row in `players` stays as a stone in
+  its place, named `Deleted player N`, with no password; it cannot log in and is found by no name. A running
+  tournament keeps the bracket's entry under that name.
+- **The name in words**: where other rows say the name as text (the audit log, who banned or muted whom, who handled a
+  report, a report's or ban's reason, a match's details, a tournament's name and maker), it becomes "Deleted player",
+  and the account's known addresses become "(removed)". What other players wrote to each other is theirs and stays.
+- **The name is reserved for 90 days**, as a hash (`reserved_names`), and reads as taken; then it is free.
+- **A banned player's name and last address are kept until the ban ends**: the account is gone all the same, but the
+  name cannot be registered, and no new account is made from that address while the ban runs. When the ban has ended
+  the hourly sweep removes the name and the address too, and the 90 days start.
+- **Backups** still hold the account until they run out (`account.backupDays`, as HOSTING.md sets them up: 14 days);
+  the pages say so. Logs and Discord posts made earlier are outside the database and are not changed.
+
+Tables `emails`, `mail_tokens`, `reserved_names`; column `players.deleted_at` (added to an older database).
 
 ### Sign in with browser (the game's side)
 

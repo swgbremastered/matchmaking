@@ -34,6 +34,11 @@ export class AccountStore {
   constructor(db) {
     this.db = db;
     db.exec(`
+      CREATE TABLE IF NOT EXISTS emails (
+        player_id INTEGER PRIMARY KEY, address TEXT NOT NULL, created_at INTEGER NOT NULL, confirmed_at INTEGER);
+      CREATE TABLE IF NOT EXISTS mail_tokens (
+        token_hash TEXT PRIMARY KEY, player_id INTEGER NOT NULL, kind TEXT NOT NULL, address TEXT NOT NULL,
+        created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS web_sessions (
         token_hash TEXT PRIMARY KEY, player_id INTEGER NOT NULL, created_at INTEGER NOT NULL, seen_at INTEGER NOT NULL,
         auth_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, ip TEXT, agent TEXT, method TEXT NOT NULL);
@@ -231,7 +236,54 @@ export class AccountStore {
   }
 
   // ---- upkeep -----------------------------------------------------------------------------------------------------
+  // ---- the email address (for a lost password and for security notices; shown to nobody) ---------------------------
+  email(playerId) {
+    const r = this.db.prepare("SELECT address, created_at, confirmed_at FROM emails WHERE player_id = ?").get(playerId);
+    return r ? { address: r.address, createdAt: r.created_at, confirmed: r.confirmed_at !== null } : null;
+  }
+
+  // A new address is not in use until its owner has confirmed it; links sent for the old one stop working.
+  setEmail(playerId, address, now) {
+    this.db.prepare("DELETE FROM mail_tokens WHERE player_id = ?").run(playerId);
+    this.db.prepare("INSERT OR REPLACE INTO emails (player_id, address, created_at, confirmed_at) VALUES (?, ?, ?, NULL)").run(playerId, address, now);
+  }
+
+  removeEmail(playerId) {
+    this.db.prepare("DELETE FROM mail_tokens WHERE player_id = ?").run(playerId);
+    return this.db.prepare("DELETE FROM emails WHERE player_id = ?").run(playerId).changes > 0;
+  }
+
+  // A link's token: random, kept as its hash, for one kind of link ("confirm" | "reset") and one address. A newer
+  // one of the same kind replaces the older.
+  newMailToken(playerId, kind, address, now, ttlMs) {
+    const token = randomBytes(32).toString("base64url");
+    this.db.prepare("DELETE FROM mail_tokens WHERE player_id = ? AND kind = ?").run(playerId, kind);
+    this.db.prepare("INSERT INTO mail_tokens (token_hash, player_id, kind, address, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?)")
+      .run(sha256(`mail:${kind}:${token}`), playerId, kind, address, now, now + ttlMs);
+    return token;
+  }
+
+  // What a token stands for, if it is good now and its address is still the account's: { playerId, address } or null.
+  mailToken(token, kind, now) {
+    if (typeof token !== "string" || !token || token.length > 100) return null;
+    const r = this.db.prepare(`SELECT t.player_id, t.address FROM mail_tokens t JOIN emails e ON e.player_id = t.player_id AND e.address = t.address
+      WHERE t.token_hash = ? AND t.kind = ? AND t.expires_at > ?`).get(sha256(`mail:${kind}:${token}`), kind, now);
+    return r ? { playerId: r.player_id, address: r.address } : null;
+  }
+
+  // The same, and the token is used up.
+  useMailToken(token, kind, now) {
+    const found = this.mailToken(token, kind, now);
+    if (found) this.db.prepare("DELETE FROM mail_tokens WHERE token_hash = ?").run(sha256(`mail:${kind}:${token}`));
+    return found;
+  }
+
+  confirmEmail(playerId, address, now) {
+    return this.db.prepare("UPDATE emails SET confirmed_at = ? WHERE player_id = ? AND address = ?").run(now, playerId, address).changes > 0;
+  }
+
   sweep(now) {
+    this.db.prepare("DELETE FROM mail_tokens WHERE expires_at <= ?").run(now);
     this.db.prepare("DELETE FROM web_sessions WHERE expires_at <= ?").run(now);
     this.db.prepare("DELETE FROM game_session_info WHERE token_hash NOT IN (SELECT token_hash FROM sessions)").run();
   }

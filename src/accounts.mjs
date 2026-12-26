@@ -212,6 +212,44 @@ export class Accounts {
     return { playerId: player.id, waiting: null };
   }
 
+  // A lost password, by a link sent to the account's confirmed email address. The link stands for the password only:
+  // an account with two-step sign-in still owes its second step, as with a recovery code (see recoverPassword).
+  resetByMail(token, password) {
+    let record;
+    try {
+      record = this.store.passwordRecord(password);
+    } catch (error) {
+      throw new AuthError("bad_new_password", error.message);
+    }
+    const found = this.db.useMailToken(token, "reset", this.now());
+    if (!found) throw new AuthError("bad_link", "that link does not work any more; ask for a new one");
+    const name = this.store.player(found.playerId).name;
+    this.failures.clear(nameKey(name));
+    if (this.protection(found.playerId).any) return { playerId: found.playerId, name, waiting: record };
+    this.finishRecovery(found.playerId, record);
+    return { playerId: found.playerId, name, waiting: null };
+  }
+
+  // ---- the end of an account ---------------------------------------------------------------------------------------
+  // Out of everything that is running (party, queue, lobby, open connections, every sign-in), then out of the
+  // database (src/account-data.mjs). { name, held } or null.
+  deleteAccount(playerId) {
+    if (!this.store.player(playerId)) return null;
+    this.mm?.partyLeave(playerId);
+    this.signOutEverywhere(playerId, { reason: "the account was deleted" });
+    this.mm?.presence.delete(playerId);
+    this.stepFailures.clear(`step:${playerId}`);
+    this.stepFailuresDay.clear(`step:${playerId}`);
+    const done = this.store.data.delete(playerId, this.now());
+    if (done) {
+      this.failures.clear(nameKey(done.name));
+      this.store.mod.audit({ actor: "player", action: "account_deleted", targetId: playerId, target: "Deleted player", detail: { held: done.held }, now: this.now() });
+      this.log?.event("info", "account_deleted", { id: playerId, held: done.held });
+      this.mm?.refreshPresence();
+    }
+    return done;
+  }
+
   // ---- the operator at the server's own shell (src/admin.mjs), above every role ------------------------------------
   operatorTarget(name) {
     const player = this.store.playerByName(name);
