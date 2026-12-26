@@ -20,7 +20,9 @@ test("browser sign-in: off without the account pages; the code, the confirm scre
   const bare = await service();
   const lone = new Client(bare.mm.port);
   await lone.open();
-  assert.equal((await lone.ask({ t: "hello" }, "welcome")).browserLogin, false);
+  const bareWelcome = await lone.ask({ t: "hello" }, "welcome");
+  assert.equal(bareWelcome.browserLogin, false);
+  assert.ok(!("accountPage" in bareWelcome) && !("recoverPage" in bareWelcome));  // no pages: nothing for the game to link to
   assert.match((await lone.refused({ t: "browser_login" })).message, /browser sign-in is not set up on this server/);
   lone.close();
   await bare.mm.stop();
@@ -30,7 +32,15 @@ test("browser sign-in: off without the account pages; the code, the confirm scre
   made.close();
   const c = new Client(t.mm.port);
   await c.open();
-  assert.equal((await c.ask({ t: "hello", version: "0.3.0+test" }, "welcome")).browserLogin, true);
+  const welcome = await c.ask({ t: "hello", version: "0.3.0+test" }, "welcome");
+  assert.equal(welcome.browserLogin, true);
+  // the pages behind the sign-in screen's "Manage account" and "Forgot password?": whole addresses, and both answer
+  assert.equal(welcome.accountPage, `${t.base}/`);
+  assert.equal(welcome.recoverPage, `${t.base}/recover`);
+  for (const page of [welcome.accountPage, welcome.recoverPage]) {
+    const r = await fetch(page, { redirect: "manual" });
+    assert.ok(r.status === 200 || (r.status >= 300 && r.status < 400 && /\/login/.test(r.headers.get("location") ?? "")), `${page} -> ${r.status}`);
+  }
   const asked = await c.ask({ t: "browser_login" }, "browser_login");
   assert.match(asked.code, /^[A-HJ-NP-Z2-9]{4}-[A-HJ-NP-Z2-9]{4}$/);
   assert.equal(asked.url, `${t.base}/link`);   // the page, and nothing else: no code in the address

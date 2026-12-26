@@ -208,12 +208,15 @@ export class AccountServer {
   usePasskeys() {
     // the game may now offer "Sign in with browser"; with the pages' address known it is told which page to open
     this.mm.browserUrl = this.config.origin ? `${this.config.origin}/link` : "";
+    // ... and where the pages for "Manage account" and "Forgot password?" are (whole addresses: the game adds nothing)
+    this.mm.accountPages = this.config.origin ? { account: `${this.config.origin}/`, recover: `${this.config.origin}/recover` } : null;
     this.passkeys = passkeyOrigin(this.config.origin) ? new Passkeys({ db: this.db, origin: this.config.origin, rpName: this.config.siteName, now: this.now }) : null;
   }
 
   async stop() {
     clearInterval(this.sweepTimer);
     this.mm.browserUrl = null;
+    this.mm.accountPages = null;
     if (this.server) await new Promise((resolve) => this.server.close(resolve));
   }
 

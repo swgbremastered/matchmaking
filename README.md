@@ -470,7 +470,7 @@ game's waiting connection is then logged in as with `login`. All of it on the ga
 
 | The game sends | The server answers |
 |---|---|
-| `{"t":"hello","client":…,"version":…}` | `{"t":"welcome",…,"browserLogin":true}` when the server offers it |
+| `{"t":"hello","client":…,"version":…}` | `{"t":"welcome",…,"browserLogin":true}` when the server offers it; with `account.origin` set also `"accountPage":"https://account.example.com/"` and `"recoverPage":"https://account.example.com/recover"` |
 | `{"t":"browser_login"}` | `{"t":"browser_login","code":"K7PM-2XQD","url":"https://account.example.com/link","expiresIn":300}` |
 | (nothing: it waits) | `{"t":"auth","token":…,"player":…,"role":…}` once the player confirmed: the same message as after `login`, and the token resumes the same way ("keep me signed in") |
 | | `{"t":"error","re":"browser_login","message":"the code expired; ask for a new one","expired":true}` when the code ran out; the connection stays open for a new `browser_login` or a `login` |
@@ -507,6 +507,10 @@ Rules the server keeps, whatever a client does:
   `browser_login_cancel` with no code waiting changes nothing, so it is no way to stay connected without logging in.
 - The log-in itself is the ordinary one: the ban check, the takeover of an older connection, the session list (the
   session shows as "browser" with how the browser was signed in).
+
+`accountPage` and `recoverPage` are the pages behind the sign-in screen's "Manage Account" and "Forgot Password?":
+whole addresses, which the game opens as written (a web address only) and adds nothing to. A server without
+`account.origin` sends neither, and the game then says that the server has no account pages.
 
 A client that is connected before the player chooses can show the button only when `welcome` said `browserLogin`.
 The game connects only when a button is pressed, so it always shows the button and reads a refusal instead: a

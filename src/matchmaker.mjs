@@ -111,6 +111,7 @@ export class Matchmaker {
     // "Sign in with browser" (src/browser-login.mjs). Off until the account pages say where they are (browserUrl).
     this.browserLogins = new BrowserLogins({ now, ...browserLogin });
     this.browserUrl = null;        // null: off; "": on, the pages' address is not known; else the page to open
+    this.accountPages = null;      // { account, recover }: the pages the game's sign-in screen links to; null: not known
     this.moderation = new Moderation({ store, mm: this, now, log: this.log, config: moderation });
     this.banCheckAt = now();       // bans made elsewhere (the command line) since then are enforced on the next check
     this.discord = discord;        // a DiscordNotifier, or null
@@ -413,7 +414,8 @@ export class Matchmaker {
     switch (m.t) {
       case "hello":
         conn.version ??= versionOf(m.version);  // the first one counts: a version cannot change under a queue or a lobby
-        return this.send(conn, { t: "welcome", server: "swgb-matchmaking", protocol: 1, browserLogin: this.browserUrl !== null });
+        return this.send(conn, { t: "welcome", server: "swgb-matchmaking", protocol: 1, browserLogin: this.browserUrl !== null,
+          ...(this.accountPages ? { accountPage: this.accountPages.account, recoverPage: this.accountPages.recover } : {}) });
       case "register":
       case "login":
       case "resume": {
