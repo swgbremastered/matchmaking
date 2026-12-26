@@ -29,7 +29,8 @@ export const ACCOUNT_HEADERS = Object.freeze({
   "content-security-policy": "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'unsafe-inline'; img-src 'self' data:; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
   "x-content-type-options": "nosniff",
   "x-frame-options": "DENY",
-  "referrer-policy": "no-referrer",
+  // "same-origin", not "no-referrer": with that one a browser calls the origin of its own form posts "null"
+  "referrer-policy": "same-origin",
   "cross-origin-opener-policy": "same-origin",
   "cross-origin-resource-policy": "same-origin",
   "x-robots-tag": "noindex, nofollow",
@@ -64,6 +65,7 @@ const NOTES = Object.freeze({
 const NEXT = new Set(["/", "/password", "/sessions", "/recovery-codes", "/two-step"]);
 const nextOf = (value) => (NEXT.has(String(value ?? "")) ? String(value) : "/");
 const PRE_PATHS = new Set(["/login", "/recover", "/login/step"]);
+const SIGNED_IN_PATHS = new Set(["/confirm", "/recovery-codes/new"]);  // pages of ours that are no place to arrive at
 const API_PATHS = new Set(["/passkeys/sign-in/options", "/passkeys/sign-in/verify", "/passkeys/register/options", "/passkeys/register/verify"]);
 
 // "Firefox on Windows" from a User-Agent, for the list of sign-ins (the whole string is never shown).
@@ -140,6 +142,7 @@ export class AccountServer {
     this.newCodes = new Short(now);    // session hash -> recovery codes to show once
     this.passkeys = null;
     this.sweepTimer = null;
+    this.preKey = randomBytes(32);     // signs the tokens of the forms before a sign-in (a restart makes those forms stale)
   }
 
   async start() {
@@ -244,8 +247,10 @@ export class AccountServer {
       // a form sent from another site is refused before anything is read
       const origin = req.headers.origin;
       const site = req.headers["sec-fetch-site"];
-      if ((origin !== undefined && origin !== this.origin(req)) || (site !== undefined && site !== "same-origin" && site !== "none"))
-        throw new HttpError(403, "That form came from another site.");
+      // ("null" is what a browser sends when it was told to keep the page's address to itself; then its own word
+      // that the form is this site's, which a page cannot set, has to be there)
+      const ours = origin === undefined || origin === this.origin(req) || (origin === "null" && site === "same-origin");
+      if (!ours || (site !== undefined && site !== "same-origin" && site !== "none")) throw new HttpError(403, "That form came from another site.");
     }
     if (path === "/account.js" && req.method === "GET") return res.writeHead(200, this.headers(req, { "content-type": "text/javascript; charset=utf-8" })).end(SCRIPT);
     const s = this.session(req);
@@ -256,14 +261,17 @@ export class AccountServer {
     if (PRE_PATHS.has(path)) {
       if (s) return this.redirect(req, res, "/");
       if (path === "/login/step" && !this.step(req)) return this.redirect(req, res, "/login");
-      if (form && !same(form.csrf, pre)) return this.preForm(req, res, path, { error: "The form expired; try again.", status: 403 });
+      if (form && !(this.madePre(pre) && same(form.csrf, pre))) return this.preForm(req, res, path, { error: "The form expired; try again.", status: 403 });
       if (!form) return this.preForm(req, res, path, { next: url.searchParams.get("next") });
       if (!this.loginLimit.take(ip)) return this.preForm(req, res, path, { error: "Too many tries; wait a minute.", status: 429 });
       if (path === "/login") return this.login(req, res, form, ip);
       return path === "/recover" ? this.recover(req, res, form, ip) : this.loginStep(req, res, form, ip);
     }
     if (!s) {
-      if (req.method === "GET") return this.redirect(req, res, NEXT.has(path) && path !== "/" ? `/login?next=${encodeURIComponent(path)}` : "/login");
+      // only a page of ours leads to the sign-in; anything else a browser asks for by itself (an icon) is just not there
+      if (req.method === "GET" && NEXT.has(path)) return this.redirect(req, res, path === "/" ? "/login" : `/login?next=${encodeURIComponent(path)}`);
+      if (req.method === "GET" && !SIGNED_IN_PATHS.has(path)) throw new HttpError(404, "Not found.");
+      if (req.method === "GET") return this.redirect(req, res, "/login");
       throw new HttpError(401, "Sign in again.");
     }
     if (form && !same(form.csrf, s.csrf)) throw new HttpError(403, "The form expired; go back and reload.");
@@ -320,6 +328,17 @@ export class AccountServer {
   }
 
   // ---- signing in -------------------------------------------------------------------------------------------------
+  // The token of the forms before a sign-in: random, and signed so that only one made here is taken back.
+  newPre() {
+    const random = randomBytes(18).toString("base64url");
+    return `${random}.${createHmac("sha256", this.preKey).update(random).digest("base64url")}`;
+  }
+
+  madePre(token) {
+    const [random, mac] = String(token ?? "").split(".");
+    return Boolean(random && mac) && same(mac, createHmac("sha256", this.preKey).update(random).digest("base64url"));
+  }
+
   passkeyButton(kind, csrf, label, next = "") {
     return this.passkeys ? `<button type="button" data-passkey="${kind}" data-csrf="${esc(csrf)}" data-next="${esc(next)}">${label}</button>` : "";
   }
@@ -327,7 +346,10 @@ export class AccountServer {
   // The forms before a sign-in (the sign-in itself, its second step, a lost password), each with a fresh CSRF token
   // in the form and in a cookie.
   preForm(req, res, path, { error = "", status = 200, next = "" } = {}) {
-    const csrf = randomBytes(18).toString("base64url");
+    // The token this browser already has stays in use (a second tab, or a reload, must not make the first form
+    // stale); only a token this server made is kept.
+    const had = cookies(req)[this.cookieName(req, PRE)];
+    const csrf = this.madePre(had) ? had : this.newPre();
     const hidden = `<input type="hidden" name="csrf" value="${csrf}">`;
     const bad = error ? `<p class="bad">${esc(error)}</p>` : "";
     const site = esc(this.config.siteName);
@@ -443,7 +465,7 @@ ${p.passkeys ? `<p>${this.passkeyButton("sign-in", csrf, "Use a passkey", pendin
       if (req.method !== "POST") return fail(405, "Not allowed.");
       if (!this.passkeys) return fail(404, "Passkeys are not set up on this server.");
       if (!/^application\/json\b/.test(String(req.headers["content-type"] ?? ""))) return fail(415, "Not allowed.");
-      if (!same(req.headers["x-csrf"], s ? s.csrf : pre)) return fail(403, "The page expired; reload it.");
+      if (!(s ? same(req.headers["x-csrf"], s.csrf) : this.madePre(pre) && same(req.headers["x-csrf"], pre))) return fail(403, "The page expired; reload it.");
       const body = await readJson(req);
       const who = s ? `s:${s.hash}` : `p:${sha256(pre)}`;
       switch (path) {

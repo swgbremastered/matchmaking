@@ -41,6 +41,16 @@ test("account pages: off by default; sign-in with the account's password; cookie
   assert.equal(home.headers.get("cache-control"), "no-store");
   assert.equal(home.headers.get("x-frame-options"), "DENY");
   assert.equal(home.headers.get("strict-transport-security"), null);
+  // a form stays good when the page is loaded again meanwhile (a second tab; a browser fetching the site's icon)
+  const tabs = t.browser();
+  const first = await tabs.get("/login");
+  assert.equal((await tabs.get("/favicon.ico")).status, 404);
+  assert.equal(csrfIn((await tabs.get("/login")).text), csrfIn(first.text));
+  assert.equal((await tabs.raw("POST", "/login", { csrf: csrfIn(first.text), name: "mmtest_aa", password: PW })).status, 303);
+  // a token this server did not make is not taken, even when the cookie and the form agree on it
+  const forged = t.browser();
+  forged.jar.set("mm_account_pre", "made-up-token");
+  assert.equal((await forged.raw("POST", "/login", { csrf: "made-up-token", name: "mmtest_aa", password: PW })).status, 403);
   // someone signed in is sent on from the sign-in form
   assert.equal((await b.get("/login")).location, "/");
   // behind a TLS proxy: the __Host- cookie (Secure, no Domain) and HSTS
@@ -51,7 +61,7 @@ test("account pages: off by default; sign-in with the account's password; cookie
   assert.equal((await tls.get("/")).status, 200);
   // the session is kept as a hash, never as the token
   const rows = t.store.db.prepare("SELECT * FROM web_sessions").all();
-  assert.equal(rows.length, 2);
+  assert.equal(rows.length, 3);
   assert.ok(!JSON.stringify(rows).includes(token));
   // sign out: the cookie goes and the old token is dead
   const out = await b.post("/logout", {}, "/");
@@ -292,6 +302,12 @@ test("account pages: forms from another site, another host name, links that lead
   // a form posted from elsewhere, with the right cookie and even the right token
   const csrf = csrfIn((await b.get("/")).text);
   assert.equal((await b.raw("POST", "/sessions/end-all", { csrf }, { origin: "https://evil.example" })).status, 403);
+  // an origin of "null" (a browser keeping the page's address to itself) is ours only with the browser's own word for it
+  assert.equal((await b.raw("POST", "/sessions/end-all", { csrf }, { origin: "null" })).status, 403);
+  assert.equal((await b.raw("POST", "/sessions/end-all", { csrf }, { origin: "null", "sec-fetch-site": "cross-site" })).status, 403);
+  assert.equal((await b.raw("POST", "/password", { csrf: "wrong" }, { origin: "null", "sec-fetch-site": "same-origin" })).status, 403);  // past this check, to the next
+  assert.match((await b.raw("POST", "/password", { csrf: "wrong" }, { origin: "null", "sec-fetch-site": "same-origin" })).text, /form expired/);
+  assert.equal((await b.get("/")).headers.get("referrer-policy"), "same-origin");
   assert.equal((await b.raw("POST", "/sessions/end-all", { csrf }, { "sec-fetch-site": "cross-site" })).status, 403);
   assert.equal((await b.raw("POST", "/sessions/end-all", { csrf }, { "sec-fetch-site": "same-site" })).status, 403);  // another name under the same domain
   assert.equal((await b.raw("POST", "/sessions/end-all", {}, { origin: t.base })).status, 403);  // no token
