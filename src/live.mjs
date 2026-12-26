@@ -37,7 +37,7 @@ export function turnOffset(text, turn) {
 export class Live {
   constructor({ mm, config = {} }) {
     this.mm = mm;
-    this.config = { enabled: true, delaySeconds: 120, maxBytes: 32 * 1024 * 1024, maxWatchers: 50, finishSeconds: 30, graceSeconds: 3, ...config };
+    this.config = { enabled: true, delaySeconds: 120, maxBytes: 32 * 1024 * 1024, maxWatchers: 50, finishSeconds: 30, graceSeconds: 3, abandonSeconds: 180, ...config };
     this.ready = new Map();     // matchId -> Set of playerIds whose game can send
     this.streams = new Map();   // matchId -> stream (made by its first watcher)
   }
@@ -64,7 +64,7 @@ export class Live {
     switch (m.t) {
       case "live":
         this.mm.requirePlayer(conn);
-        this.mm.send(conn, { t: "live", enabled: this.config.enabled, delay: this.config.delaySeconds, matches: this.list() });
+        this.mm.send(conn, { t: "live", now: Date.now(), enabled: this.config.enabled, delay: this.config.delaySeconds, matches: this.list() });
         return true;
       case "live_ready": {
         const { match, me } = this.mm.matchOf(conn, m.match);
@@ -125,7 +125,11 @@ export class Live {
     if (!s || !match || s.done || s.over || s.feeder !== null || !s.watchers.size) return;
     const ready = this.ready.get(id) ?? new Set();
     const p = match.participants.find((x) => ready.has(x.playerId) && !match.gone.has(x.playerId) && !match.reports.has(x.slot) && this.mm.online.has(x.playerId));
-    if (!p) return;                   // until one comes back (live_ready), or the match ends
+    if (!p) {                         // until one comes back (live_ready), the match ends, or it stays like this
+      this.settle(s, this.mm.store.replay(id) ? this.config.graceSeconds : this.config.abandonSeconds);
+      return;
+    }
+    clearTimeout(s.timer);
     s.feeder = p.playerId;
     s.tail = "", s.feed += 1;
     this.mm.sendTo(p.playerId, { t: "live_want", match: id, feed: s.feed, turn: s.turn, delay: this.config.delaySeconds });
@@ -222,12 +226,13 @@ export class Live {
   }
   onReplay(id) {
     const s = this.streams.get(id);
-    if (s?.over && !s.done) this.settle(s, this.config.graceSeconds);
+    if (s && !s.done && (s.over || s.feeder === null)) this.settle(s, this.config.graceSeconds);
   }
   // After a moment for the other players' replays (one who left early has a shorter one): the longest, or what there is.
   settle(s, seconds) {
     clearTimeout(s.timer);
     s.timer = setTimeout(() => {
+      if (s.done || (!s.over && s.feeder !== null)) return;
       const kept = this.mm.store.replay(s.id);
       if (!kept || !this.finishFrom(s, Buffer.from(kept.data))) this.finish(s, false);
     }, seconds * 1000);

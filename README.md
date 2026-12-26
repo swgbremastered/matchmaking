@@ -100,6 +100,9 @@ defaults, and an unknown key is an error.
   account cap.
 - **Replays**: a size cap (`replays.maxBytes`) and retention (`replays.retentionDays`, swept every
   `replays.sweepMinutes`, with the expired sessions).
+- **Live watching** (`live`): on or off (`enabled`), how far behind a watcher is (`delaySeconds`, 120: long enough that
+  a second account is little help to a player), watchers per match (`maxWatchers`), the largest recording passed on
+  (`maxBytes`, kept in memory while the match is watched).
 - **Logs**: JSON lines on stdout (`log.level`); never a password or a token.
 - **Health check**: `GET /health` on `health.host:health.port` (127.0.0.1:4318), the status as JSON, 503 when the
   database, the listener or the certificate is not fine.
@@ -186,6 +189,14 @@ other. The client says its version in the connection's first message, `hello {cl
   a replay is kept. The game client records its replay of a matchmade game and sends it at the game's end:
   `replay_chunk {match, offset, data (base64), last}` (players of the match only; the longest is kept) ->
   `replay_stored`; `replay_get {match}` -> `replay_chunk` messages to anyone logged in.
+- **Watching a running match**: `live` -> `live {enabled, now, delay, matches}` (tournament matches first; a lobby with a
+  password is not listed), `watch {match, offset?}` -> `watching {match, delay, offset, info}` and `watch_data {match,
+  offset, data (base64), last, complete}` messages, the match's replay file from its start as it grows; `unwatch
+  {match}`. `offset` goes on after a lost link. The recording comes from a player's own game: it says `live_ready
+  {match}`, and only while somebody watches it is asked (`live_want {match, feed, turn, delay}`, over with `live_stop`)
+  and sends `live_feed {match, feed, data}` from the start of that turn, never newer than `delay` seconds. The service
+  passes whole turns on, so when that player leaves, another player's game takes over at the next turn. After the match
+  the stored replay supplies the rest. Refused: to a player who is in a match, and to another program version.
 - **Lobbies**: a civilisation per player (`civ` on `room_create` / `room_join`, `room_set {civ, team}`), the host's
   settings (`room_settings {map, popCap, startAge, reveal}`); `match_start` carries `players[].civ` and `settings`.
 - **Lobby passwords**: `room_create {..., password}` (1 to 64 characters; kept as a scrypt hash in memory, never sent
@@ -563,8 +574,8 @@ game and the usual `result` flow. Tournament games change no rating.
 - Public: `/tournaments`, `/tournaments/ID` and `/api/tournaments[/ID]` on the public listener (no chat).
 - Tables `tournaments`, `tournament_players`, `tournament_matches` (new ones). After a restart a match that was being
   offered or played is offered again (its game, if it was running, is not counted).
-- Not done yet: team tournaments, double elimination, spectating a tournament match (the game has no observer slot in
-  the server's brokering), check-in before the start.
+- Not done yet: team tournaments, double elimination, check-in before the start.
+- A running tournament match can be watched like any other (`live`, `watch`), first in the list.
 
 ## Seasons
 
@@ -589,7 +600,7 @@ Newline-delimited JSON on the TCP port; every message has `t`. Requests: `hello`
 `decline`, `rooms`, `room_create`, `room_join`, `room_leave`, `room_chat`, `room_ready`, `room_start`, `room_set`,
 `room_settings`, `friends`, `friend_add`, `friend_accept`, `friend_remove`, `dm`, `dm_history`, `presence`,
 `party_invite`, `party_accept`, `party_decline`, `party_leave`, `party_chat`, `party_set`, `history`, `replay_chunk`,
-`replay_get`, `room_kick`, `room_move`, `room_slot`, `room_host`, `host_addr`, `punch_request`, `relay_request`, `link`, `result`, `report_player`, `mod_ban`, `mod_unban`,
+`replay_get`, `live`, `watch`, `unwatch`, `live_ready`, `live_feed`, `room_kick`, `room_move`, `room_slot`, `room_host`, `host_addr`, `punch_request`, `relay_request`, `link`, `result`, `report_player`, `mod_ban`, `mod_unban`,
 `mod_mute`, `mod_unmute`, `mod_kick`, `mod_role`, `mod_broadcast`, `mod_reports`, `mod_report_resolve`, `mod_bans`,
 `mod_mutes`, `mod_audit`, `mod_lookup`, `tournaments`, `tournament_get`, `tournament_create`, `tournament_start`,
 `tournament_cancel`, `tournament_set_winner`, `tournament_join`, `tournament_leave`, `tournament_chat`, `seasons`,
@@ -597,7 +608,7 @@ Newline-delimited JSON on the TCP port; every message has `t`. Requests: `hello`
 `leaderboard`, `maps`, `weekly`, `queue`, `match_found`, `match_accepted`, `match_cancelled`, `match_start`,
 `match_resumed`, `connect`, `punch`, `relay`, `rooms`, `room`, `chat`, `friends`, `friend_request`, `presence`, `dm`,
 `dm_history`, `party`, `party_invite`, `party_invite_closed`, `party_chat`, `history`, `replay_chunk`,
-`replay_stored`, `result_recorded`, `room_kicked`, `banned`, `kicked`, `signed_out`, `muted`, `unmuted`, `broadcast`, `report_filed`, `mod_report`,
+`replay_stored`, `live`, `watching`, `watch_data`, `live_want`, `live_stop`, `result_recorded`, `room_kicked`, `banned`, `kicked`, `signed_out`, `muted`, `unmuted`, `broadcast`, `report_filed`, `mod_report`,
 `mod_done`, `mod_reports`, `mod_bans`, `mod_mutes`, `mod_audit`, `mod_lookup`, `tournaments`, `tournament`,
 `tournament_chat`, `tournament_disputed`, `seasons`, `season`, `season_records`, `error`.
 

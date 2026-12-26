@@ -142,3 +142,40 @@ test("live: another program version, a lobby with a password, a full match and t
   for (const c of [a, b, w, w2]) c.close();
   await mm.stop();
 });
+
+test("live: every player's game is gone and there is no result: the stored replay, or what there is, ends the watching", async () => {
+  const { mm } = await service({ live: { graceSeconds: 0.05, abandonSeconds: 0.4 } });
+  const [a, b, w] = await Promise.all(["mmtest_a", "mmtest_b", "mmtest_w"].map((n) => user(mm.port, n)));
+  const { id } = await playRanked(a, b);
+  const ra = recording(1, 40);
+  const watch = async () => {
+    const me = await login(mm.port, "mmtest_a");
+    me.send({ t: "live_ready", match: id });
+    await pause(30);
+    await w.ask({ t: "watch", match: id }, "watching");
+    const want = await me.next("live_want");
+    me.send({ t: "live_feed", match: id, feed: want.feed, data: b64(ra.slice(0, turnOffset(ra, 20) + 9)) });
+    return { me, r: await got(w, "", (t) => turnsOf(t).length === 19) };
+  };
+  a.close();
+  let { me, r } = await watch();
+  me.close();  // back before the time is over: it goes on
+  await pause(100);
+  me = await login(mm.port, "mmtest_a");
+  me.send({ t: "live_ready", match: id });
+  const more = await me.next("live_want");
+  await pause(500);
+  me.send({ t: "live_feed", match: id, feed: more.feed, data: b64(ra.slice(turnOffset(ra, 20), turnOffset(ra, 30) + 9)) });
+  r = await got(w, r.text, (t) => turnsOf(t).length === 29);
+  me.close();  // for good
+  assert.equal((await got(w, r.text)).complete, false);
+  ({ me, r } = await watch());
+  me.send({ t: "replay_chunk", match: id, offset: 0, data: b64(ra), last: true });
+  await pause(50);
+  me.close();
+  const end = await got(w, r.text);
+  assert.equal(end.complete, true);
+  assert.equal(end.text, ra);
+  for (const c of [b, w]) c.close();
+  await mm.stop();
+});
