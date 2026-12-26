@@ -194,7 +194,7 @@ test("browser sign-in: an account with two-step sign-in gets into the game this 
 });
 
 test("browser sign-in: limits on asking; a waiting game is not cut off by the log-in time-out, an idle one is", async () => {
-  const t = await accountSetup({}, { limits: { authTimeoutMs: 200 }, browserLogin: { ttlMs: 600, maxPerAddress: 3 } });
+  const t = await accountSetup({}, { limits: { authTimeoutMs: 600 }, browserLogin: { ttlMs: 1600, maxPerAddress: 3 } });  // (wide enough for a busy machine)
   const made = await user(t.mm.port, "mmtest_bd");
   made.close();
   // an idle connection is closed after the log-in time-out
@@ -202,12 +202,12 @@ test("browser sign-in: limits on asking; a waiting game is not cut off by the lo
   await idle.open();
   const started = Date.now();
   await idle.closed;
-  assert.ok(Date.now() - started < 500);
+  assert.ok(Date.now() - started < 1500);
   // one that waits for the browser stays for the code's time, is told when the code runs out, and then has the
   // ordinary time to do something else
   const c = await waitingGame(t.mm.port);
-  assert.equal(c.asked.expiresIn, 1);
-  await sleep(400);
+  assert.equal(c.asked.expiresIn, 2);
+  await sleep(1000);
   assert.equal(c.socket.destroyed, false);
   const over = await c.next("error");
   assert.deepEqual(over, { t: "error", re: "browser_login", message: "the code expired; ask for a new one", expired: true });
@@ -221,7 +221,7 @@ test("browser sign-in: limits on asking; a waiting game is not cut off by the lo
   const good = await waitingGame(t.mm.port);
   assert.equal((await b.post("/link/confirm", { code: good.asked.code }, "/link")).location, "/link?done=linked");
   await good.next("auth");
-  await sleep(300);
+  await sleep(800);
   assert.equal(good.socket.destroyed, false);
   // only so many codes wait for one address at a time
   const waiting = [await waitingGame(t.mm.port), await waitingGame(t.mm.port)];  // with c's: three

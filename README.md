@@ -362,7 +362,8 @@ Tables `totp`, `passkeys`, `passkey_users` (new ones).
 
 **The look** is the website's (`src/account-look.mjs`: its colours, its display font, its header), so the pages read
 as part of it while living at an address of their own. With `account.siteUrl` set, the header shows the website's
-menu and links back to it; the menu's entries are a copy (`SITE_MENU`), to be kept in step with the website's. The two
+menu and links back to it, with "Account" as this page's own entry in it; the website's pages have the same menu,
+where "Account" leads here. The entries are a copy (`SITE_MENU`), to be kept in step with the website's. The two
 font files and the icon are in `src/assets/` and are served by the account listener itself: the pages load nothing
 from anywhere else. The font is Rajdhani, under the SIL Open Font License (`src/assets/fonts/OFL.txt`).
 

@@ -364,12 +364,16 @@ test("account pages: the website's look, from files of their own; the website's 
   // without the website's address: its name and "Account", no menu of links
   assert.match(page.text, /<a class="brand" href="\/"/);
   assert.ok(!page.text.includes("Ladder"));
+  assert.match(page.text, /<nav class="menu" aria-label="Main navigation"><a href="\/" aria-current="page">Account<\/a><\/nav>/);
   await t.stop();
   const s = await accountSetup({ siteUrl: "https://www.example.com" });
   const withMenu = (await s.browser().get("/login")).text;
   assert.match(withMenu, /<a class="brand" href="https:\/\/www\.example\.com"/);
   assert.match(withMenu, /<a href="https:\/\/www\.example\.com\/ladder">Ladder<\/a>/);
-  assert.match(withMenu, /<a href="\/" class="menu-account" aria-current="page">Account<\/a>/);
+  // the website's own menu, entry for entry: "Account" is this page's place in it, "Download" its button
+  assert.deepEqual([...withMenu.match(/<nav class="menu"[^>]*>(.*?)<\/nav>/s)[1].matchAll(/<a ([^>]*)>([^<]+)<\/a>/g)].map((m) => m[2]),
+    ["Overview", "Features", "Guide", "FAQ", "Ladder", "Art", "Account", "Download"]);
+  assert.match(withMenu, /<a href="\/" aria-current="page">Account<\/a><a href="https:\/\/www\.example\.com\/download" class="menu-download">Download<\/a>/);
   await s.stop();
   assert.throws(() => validate(merge(DEFAULTS, { account: { siteUrl: "https://www.example.com/home" } })), /account\.siteUrl/);
   assert.throws(() => validate(merge(DEFAULTS, { account: { siteUrl: "javascript:alert(1)" } })), /account\.siteUrl/);

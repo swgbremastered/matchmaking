@@ -13,9 +13,10 @@ export const ASSETS = new Map([
   ["/favicon.svg", ["image/svg+xml", asset("favicon.svg")]]
 ]);
 
-// The website's menu, shown when account.siteUrl says where the website is.
+// The website's menu, shown when account.siteUrl says where the website is: the same entries in the same order as
+// in the website's own pages (its *.html, <nav class="menu">), where "Account" leads here. null: this page's place.
 export const SITE_MENU = Object.freeze([["Overview", "/"], ["Features", "/features"], ["Guide", "/guide"], ["FAQ", "/faq"], ["Ladder", "/ladder"],
-  ["Art", "/remastered-art"], ["Download", "/download"]]);
+  ["Art", "/remastered-art"], ["Account", null], ["Download", "/download"]]);
 
 // The numbers are the website's (its styles.css: flat panels, square corners, the buttons it shares with the launcher
 // and the game). When the website's look changes, change them here too.
@@ -36,9 +37,9 @@ p{margin:.5em 0}a{color:var(--accent);text-underline-offset:.2em}
 .brand{font:italic 900 1.75rem/1 "Arial Black",system-ui,sans-serif;letter-spacing:-.055em;color:#eff3fa;text-decoration:none}.brand span{color:var(--accent)}
 .menu{display:flex;align-items:center;flex-wrap:wrap;gap:clamp(.85rem,2.3vw,2.4rem)}
 .menu a,.tabs a{font:700 1rem/1.2 var(--display);letter-spacing:.065em;text-transform:uppercase;text-decoration:none;color:#b9c7d8;padding-block:.8rem;border-bottom:2px solid transparent}
-.menu a:hover,.tabs a:hover,.tabs a[aria-current]{color:#fff;border-color:var(--accent)}
-.menu .menu-account{border-radius:var(--corner);padding:.6rem 1.1rem;border:1px solid #a88349;color:#111822;background:var(--accent)}
-.menu .menu-account:hover{color:#111822}
+.menu a:hover,.menu a[aria-current],.tabs a:hover,.tabs a[aria-current]{color:#fff;border-color:var(--accent)}
+.menu .menu-download{border-radius:var(--corner);padding:.6rem 1.1rem;border:1px solid #a88349;color:#ffcb74}
+.menu .menu-download:hover{color:#111822;background:var(--accent)}
 .tabs{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:.4rem 1.5rem;margin-top:.6rem;border-bottom:1px solid var(--line)}
 .tabs nav{display:flex;flex-wrap:wrap;gap:.2rem 1.7rem}.tabs a{font-size:.95rem;margin-bottom:-1px}
 .who{display:flex;align-items:center;gap:.8rem;color:var(--muted);margin:0}.who b{color:var(--ink);font-weight:600}
@@ -71,11 +72,12 @@ ol{padding-left:1.3rem}li{margin:.4rem 0}
 // One page. `tabs` is the row under the header (the account's own menu), `siteUrl` where the website is.
 export function accountPage(title, body, { siteName = "", siteUrl = "", tabs = "" } = {}) {
   const brand = siteName === "SWGB Remastered" ? "SWGB<span>:R</span>" : esc(siteName);
-  const menu = siteUrl ? SITE_MENU.map(([label, path]) => `<a href="${esc(siteUrl + path)}">${label}</a>`).join("") : "";
+  const here = `<a href="/" aria-current="page">Account</a>`;
+  const menu = siteUrl ? SITE_MENU.map(([label, path]) => (path === null ? here : `<a href="${esc(siteUrl + path)}"${label === "Download" ? ' class="menu-download"' : ""}>${label}</a>`)).join("") : here;
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="theme-color" content="#0c111c"><title>${esc(title)}</title><link rel="icon" type="image/svg+xml" href="/favicon.svg"><style>${STYLE}</style></head>
 <body><header class="site-header"><div class="wrap header-inner"><a class="brand" href="${esc(siteUrl || "/")}" aria-label="${esc(siteName)} home">${brand}</a>
-<nav class="menu" aria-label="Main navigation">${menu}<a href="/" class="menu-account" aria-current="page">Account</a></nav></div></header>
+<nav class="menu" aria-label="Main navigation">${menu}</nav></div></header>
 ${tabs ? `<div class="wrap tabs">${tabs}</div>` : ""}<main class="wrap">${body}</main>
 <footer class="site-footer"><div class="wrap">${esc(siteName)} account: the account you play online with. <a href="/privacy">Privacy</a></div></footer></body></html>`;
 }
