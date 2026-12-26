@@ -89,6 +89,8 @@ export const DEFAULTS = Object.freeze({
     keyFile: "",                   // a file with 32 random bytes (base64 or hex) that seals authenticator setup keys; keep it
                                    // outside the database's folder and its backups. Empty: no authenticator apps
     siteName: "SWGB Remastered",   // the name on the pages, in authenticator apps and in passkey prompts
+    siteUrl: "",                   // the website's address, e.g. https://example.com: the pages' header then shows the
+                                   // website's menu and links back to it. Empty: no menu
     secureCookie: "auto",          // as admin.secureCookie
     trustProxy: false,             // behind a reverse proxy on the same host: take X-Forwarded-For / -Proto from it
     sessionDays: 14,               // a browser stays signed in this long
@@ -202,6 +204,13 @@ export function validate(c) {
   if (!(c.account.freshMinutes > 0)) throw new Error("account.freshMinutes must be above 0");
   if (typeof c.account.keyFile !== "string") throw new Error("account.keyFile is a file name");
   if (typeof c.account.siteName !== "string" || !c.account.siteName.trim() || c.account.siteName.length > 40) throw new Error("account.siteName is 1 to 40 characters");
+  if (c.account.siteUrl) {
+    let u = null;
+    try {
+      u = new URL(c.account.siteUrl);
+    } catch { /* refused below */ }
+    if (!u || !/^https?:$/.test(u.protocol) || u.origin !== c.account.siteUrl) throw new Error("account.siteUrl is an address like https://example.com (no path, no trailing slash)");
+  }
   if (c.account.origin) {
     let o = null;
     try {

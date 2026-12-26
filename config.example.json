@@ -82,6 +82,7 @@
     "origin": "",
     "keyFile": "",
     "siteName": "SWGB Remastered",
+    "siteUrl": "",
     "secureCookie": "auto",
     "trustProxy": false,
     "sessionDays": 14,

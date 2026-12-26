@@ -230,6 +230,10 @@ and `"keyFile": "/keys/account.key"` in the config's `account`. Keep one copy of
 with a passkey or a recovery code meanwhile); if it leaks together with the database, change it and have players set
 their apps up again. Do not put it in `/data`.
 
+**The website.** Set `"siteUrl"` in the config's `account` to the website's address (for example
+`https://example.com`): the pages then carry the website's menu and link back to it. The website needs a link of its
+own to the account pages; that is a change to the website, not to this server.
+
 **Passkeys and the name.** Passkeys are made for the host name in `account.origin` and work on no other. Decide the
 name before players add passkeys; changing it later makes all of them useless.
 

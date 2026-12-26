@@ -17,16 +17,17 @@ import { WindowLimiter } from "./limits.mjs";
 import { AuthError } from "./accounts.mjs";
 import { RECOVERY_CODES, sha256 } from "./account-store.mjs";
 import { MAX_PASSKEYS, Passkeys, passkeyName } from "./passkeys.mjs";
-import { clientIp, cookies, esc, isHttps, listen, page, readForm, readJson, when } from "./web-util.mjs";
+import { clientIp, cookies, esc, isHttps, listen, readForm, readJson, when } from "./web-util.mjs";
+import { ASSETS, accountPage } from "./account-look.mjs";
 
 export const ACCOUNT_DEFAULTS = Object.freeze({
   enabled: false, host: "127.0.0.1", port: 4321, origin: "", secureCookie: "auto", trustProxy: false, sessionDays: 14,
-  freshMinutes: 10, loginPerIpPerMinute: 10, requestsPerMinute: 120, keyFile: "", siteName: "SWGB Remastered"
+  freshMinutes: 10, loginPerIpPerMinute: 10, requestsPerMinute: 120, keyFile: "", siteName: "SWGB Remastered", siteUrl: ""
 });
 
 // The pages' own headers (the other listeners keep web-util's, which allow no script at all).
 export const ACCOUNT_HEADERS = Object.freeze({
-  "content-security-policy": "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'unsafe-inline'; img-src 'self' data:; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
+  "content-security-policy": "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'unsafe-inline'; img-src 'self' data:; font-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
   "x-content-type-options": "nosniff",
   "x-frame-options": "DENY",
   // "same-origin", not "no-referrer": with that one a browser calls the origin of its own form posts "null"
@@ -65,6 +66,9 @@ const NOTES = Object.freeze({
 const NEXT = new Set(["/", "/password", "/sessions", "/recovery-codes", "/two-step"]);
 const nextOf = (value) => (NEXT.has(String(value ?? "")) ? String(value) : "/");
 const PRE_PATHS = new Set(["/login", "/recover", "/login/step"]);
+// the account's own menu, and which entry each page's title belongs to
+const TABS = [["/", "Overview"], ["/password", "Password"], ["/two-step", "Two-step sign-in"], ["/sessions", "Signed in"], ["/recovery-codes", "Recovery codes"]];
+const TAB_OF = { "Your account": "/", "Password": "/password", "Two-step sign-in": "/two-step", "Where you are signed in": "/sessions", "Recovery codes": "/recovery-codes" };
 const SIGNED_IN_PATHS = new Set(["/confirm", "/recovery-codes/new"]);  // pages of ours that are no place to arrive at
 const API_PATHS = new Set(["/passkeys/sign-in/options", "/passkeys/sign-in/verify", "/passkeys/register/options", "/passkeys/register/verify"]);
 
@@ -148,7 +152,7 @@ export class AccountServer {
   async start() {
     this.server = http.createServer((req, res) => {
       this.route(req, res).catch((error) => {
-        if (!res.headersSent) this.html(req, res, error.status ?? 500, page("Error", `<p class="bad">${esc(error.status ? error.message : "Something went wrong.")}</p>`));
+        if (!res.headersSent) this.html(req, res, error.status ?? 500, this.page("Error", `<section class="note bad"><p class="bad">${esc(error.status ? error.message : "Something went wrong.")}</p></section>`));
         if (!error.status) this.log?.event("error", "account_error", { error: error.message });
       });
     });
@@ -241,7 +245,7 @@ export class AccountServer {
     const ip = clientIp(req, this.config.trustProxy);
     // the pages answer on their own name only (a passkey belongs to that name)
     if (this.config.origin && req.headers.host !== new URL(this.config.origin).host) throw new HttpError(421, "This is not the account pages' address.");
-    if (!this.requestLimit.take(ip)) return this.html(req, res, 429, page("Slow down", "<p>Too many requests; wait a minute.</p>"), { "retry-after": "60" });
+    if (!this.requestLimit.take(ip)) return this.html(req, res, 429, this.page("Slow down", "<section><p>Too many requests; wait a minute.</p></section>"), { "retry-after": "60" });
     if (req.method !== "GET" && req.method !== "POST") throw new HttpError(405, "Not allowed.");
     if (req.method === "POST") {
       // a form sent from another site is refused before anything is read
@@ -253,6 +257,11 @@ export class AccountServer {
       if (!ours || (site !== undefined && site !== "same-origin" && site !== "none")) throw new HttpError(403, "That form came from another site.");
     }
     if (path === "/account.js" && req.method === "GET") return res.writeHead(200, this.headers(req, { "content-type": "text/javascript; charset=utf-8" })).end(SCRIPT);
+    // the look's own files (two fonts, the icon): the same for everyone, so a browser may keep them
+    if (ASSETS.has(path) && req.method === "GET") {
+      const [type, bytes] = ASSETS.get(path);
+      return res.writeHead(200, this.headers(req, { "content-type": type, "cache-control": "public, max-age=86400" })).end(bytes);
+    }
     const s = this.session(req);
     const pre = cookies(req)[this.cookieName(req, PRE)];
     if (API_PATHS.has(path)) return this.api(req, res, path, s, pre, ip);
@@ -352,11 +361,10 @@ export class AccountServer {
     const csrf = this.madePre(had) ? had : this.newPre();
     const hidden = `<input type="hidden" name="csrf" value="${csrf}">`;
     const bad = error ? `<p class="bad">${esc(error)}</p>` : "";
-    const site = esc(this.config.siteName);
     let title = "Sign in";
     let body;
     if (path === "/login") {
-      body = `<div class="login"><h1>${site} account</h1>${bad}
+      body = `<div class="login"><h1>Sign in</h1>${bad}
 ${this.passkeys ? `<p>${this.passkeyButton("sign-in", csrf, "Sign in with a passkey", nextOf(next))}</p><p id="passkey-note" class="bad"></p><p class="muted">or with your password:</p>` : ""}
 <form method="post" action="/login">${hidden}<input type="hidden" name="next" value="${esc(nextOf(next))}">
 <label>Account name<br><input name="name" autocomplete="username" required maxlength="64"></label>
@@ -389,7 +397,7 @@ ${p.passkeys ? `<p>${this.passkeyButton("sign-in", csrf, "Use a passkey", pendin
 <p><a href="/login">Back to signing in</a></p>
 <p class="muted">Without a recovery code we cannot tell that an account is yours, so we cannot reset its password.</p></div>`;
     }
-    this.html(req, res, status, page(title, `${body}${this.passkeys ? SCRIPT_TAG : ""}`), { "set-cookie": this.cookie(req, PRE, csrf, 900) });
+    this.html(req, res, status, this.page(`${title} - ${this.config.siteName} account`, `${body}${this.passkeys ? SCRIPT_TAG : ""}`), { "set-cookie": this.cookie(req, PRE, csrf, 900) });
   }
 
   // What a refused sign-in says: the same words for a wrong name as for a wrong password.
@@ -554,12 +562,16 @@ ${p.any ? `<label>${p.totp ? "Code from your authenticator app, or a recovery co
   }
 
   // ---- pages ------------------------------------------------------------------------------------------------------
+  page(title, body, tabs = "") {
+    return accountPage(title, body, { siteName: this.config.siteName, siteUrl: this.config.siteUrl, tabs });
+  }
+
   frame(s, title, body, note = "", bad = false) {
-    const nav = `<header><h1>${esc(this.config.siteName)} account</h1><nav><a href="/">Overview</a><a href="/password">Password</a>
-<a href="/two-step">Two-step sign-in</a><a href="/sessions">Signed in</a><a href="/recovery-codes">Recovery codes</a></nav>
-<form class="inline" method="post" action="/logout">${this.csrf(s)}<span class="muted">${esc(s.player.name)}</span> <button>Sign out</button></form></header>`;
-    return page(`${title} - ${this.config.siteName} account`, `<style>form.stack{display:grid;gap:8px;max-width:340px}code.codes{display:block;white-space:pre;font-size:16px;line-height:1.7}code.key{font-size:16px;letter-spacing:1px}</style>
-${note ? `<section><p${bad ? ' class="bad"' : ""}>${esc(note)}</p></section>` : ""}${body}${this.passkeys ? SCRIPT_TAG : ""}`, { nav });
+    const at = TAB_OF[title] ?? "";
+    const tabs = `<nav aria-label="Account">${TABS.map(([path, label]) => `<a href="${path}"${path === at ? ' aria-current="page"' : ""}>${label}</a>`).join("")}</nav>
+<form class="inline who" method="post" action="/logout">${this.csrf(s)}<span>Signed in as <b>${esc(s.player.name)}</b></span> <button>Sign out</button></form>`;
+    return this.page(`${title} - ${this.config.siteName} account`,
+      `${note ? `<section class="note${bad ? " bad" : ""}"><p${bad ? ' class="bad"' : ""}>${esc(note)}</p></section>` : ""}${body}${this.passkeys ? SCRIPT_TAG : ""}`, tabs);
   }
 
   csrf(s) {

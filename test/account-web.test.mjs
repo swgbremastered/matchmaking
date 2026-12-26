@@ -341,3 +341,37 @@ test("account pages: forms from another site, another host name, links that lead
   assert.equal((await named.browser().get("/login")).status, 421);
   await named.stop();
 });
+
+test("account pages: the website's look, from files of their own; the website's menu only when its address is set", async () => {
+  const t = await accountSetup();
+  const b = t.browser();
+  const page = await b.get("/login");
+  // nothing is loaded from anywhere else: the fonts and the icon come from the pages' own address, signed in or not
+  assert.match(page.headers.get("content-security-policy"), /font-src 'self';/);
+  assert.ok(!/https?:\/\//.test(page.text.replace(/<title>.*?<\/title>/, "")));
+  for (const [path, type, magic] of [["/fonts/rajdhani-600.woff2", "font/woff2", "wOF2"], ["/fonts/rajdhani-700.woff2", "font/woff2", "wOF2"], ["/favicon.svg", "image/svg+xml", "<svg"]]) {
+    const r = await fetch(t.base + path);
+    assert.equal(r.status, 200);
+    assert.equal(r.headers.get("content-type"), type);
+    assert.equal(r.headers.get("x-content-type-options"), "nosniff");
+    assert.match(r.headers.get("cache-control"), /max-age/);
+    assert.equal(Buffer.from(await r.arrayBuffer()).subarray(0, 4).toString("latin1"), magic);
+    assert.ok(page.text.includes(path));
+  }
+  assert.equal((await b.get("/fonts/other.woff2")).status, 404);
+  // pages themselves are never kept by a browser
+  assert.equal(page.headers.get("cache-control"), "no-store");
+  // without the website's address: its name and "Account", no menu of links
+  assert.match(page.text, /<a class="brand" href="\/"/);
+  assert.ok(!page.text.includes("Ladder"));
+  await t.stop();
+  const s = await accountSetup({ siteUrl: "https://www.example.com" });
+  const withMenu = (await s.browser().get("/login")).text;
+  assert.match(withMenu, /<a class="brand" href="https:\/\/www\.example\.com"/);
+  assert.match(withMenu, /<a href="https:\/\/www\.example\.com\/ladder">Ladder<\/a>/);
+  assert.match(withMenu, /<a href="\/" class="menu-account" aria-current="page">Account<\/a>/);
+  await s.stop();
+  assert.throws(() => validate(merge(DEFAULTS, { account: { siteUrl: "https://www.example.com/home" } })), /account\.siteUrl/);
+  assert.throws(() => validate(merge(DEFAULTS, { account: { siteUrl: "javascript:alert(1)" } })), /account\.siteUrl/);
+  validate(merge(DEFAULTS, { account: { siteUrl: "https://www.example.com" } }));
+});
